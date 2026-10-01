@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mailveri-mcp"
+version = "1.0.0"
+description = "Official Model Context Protocol (MCP) server for MailVeri email verification service"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "MailVeri Team", email = "support@mailveri.com" }
+]
+keywords = ["mcp", "model-context-protocol", "mailveri", "email-verification", "claude", "cursor"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Communications :: Email",
+]
+dependencies = [
+    "mcp>=1.8.0,<2.0",
+    "httpx>=0.27.0",
+]
+
+[project.urls]
+Homepage = "https://mailveri.com"
+Documentation = "https://mailveri.com/docs/mcp/"
+Repository = "https://github.com/mailveri/mailveri-mcp"
+
+[project.scripts]
+mailveri-mcp = "mailveri_mcp.server:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["mailveri_mcp*"]
