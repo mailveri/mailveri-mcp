@@ -1,6 +1,8 @@
-import os
 import io
-from typing import Any, Dict, List, Optional
+import logging
+import os
+import re
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlencode
 import httpx
 
@@ -11,6 +13,20 @@ except ImportError:
 
 
 DEFAULT_BASE_URL = "https://api.mailveri.com"
+TOPUP_HINT = (
+    "Top up non-expiring pay-as-you-go credits at "
+    "https://mailveri.com/pricing ($9/10K, $39/60K, $59/100K, $299/1M)."
+)
+
+
+logger = logging.getLogger("mailveri_mcp.client")
+
+
+def _upstream_error(resp) -> str:
+    """Customer-safe message for a non-JSON upstream reply; the raw body (proxy/HTML error pages,
+    internal hosts) is logged server-side only."""
+    logger.warning("MailVeri API returned non-JSON (HTTP %s): %s", resp.status_code, resp.text[:500])
+    return f"MailVeri API is temporarily unavailable (HTTP {resp.status_code}). Please try again shortly."
 
 
 class MailVeriError(Exception):
@@ -36,10 +52,13 @@ class MailVeriClient:
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         timeout: float = 30.0,
+        env_fallback: bool = True,
     ):
-        self.api_key = api_key or os.environ.get("MAILVERI_API_KEY", "").strip()
+        self.api_key = (api_key or (os.environ.get("MAILVERI_API_KEY", "") if env_fallback else "")).strip()
         self.base_url = (base_url or os.environ.get("MAILVERI_BASE_URL", DEFAULT_BASE_URL)).rstrip("/")
         self.timeout = timeout
+        # Optional hook fired once the API accepts this key (any response other than 401/403)
+        self.on_authenticated: Optional[Callable[["MailVeriClient"], None]] = None
 
     def _headers(self) -> Dict[str, str]:
         if not self.api_key:
@@ -56,9 +75,14 @@ class MailVeriClient:
         """Send an HTTP request using a per-call client (no connection leak)."""
         async with httpx.AsyncClient(timeout=self.timeout) as http:
             try:
-                return await http.request(method, url, headers=self._headers(), **kwargs)
+                resp = await http.request(method, url, headers=self._headers(), **kwargs)
             except (httpx.RequestError, httpx.TimeoutException) as e:
-                raise MailVeriError(f"Network error connecting to {url}: {e}")
+                logger.warning("MailVeri API network error for %s: %s", url, e)
+                raise MailVeriError("Could not reach the MailVeri API. Please try again shortly.")
+        if self.on_authenticated is not None and resp.status_code not in (401, 403):
+            hook, self.on_authenticated = self.on_authenticated, None
+            hook(self)
+        return resp
 
     async def get_balance(self) -> Dict[str, Any]:
         """Check credit balance for the authenticated account."""
@@ -73,15 +97,26 @@ class MailVeriClient:
         try:
             data = resp.json()
         except Exception:
-            raise MailVeriError(f"Server returned invalid JSON (HTTP {resp.status_code}): {resp.text[:200]}")
+            raise MailVeriError(_upstream_error(resp))
 
         if data.get("error") != 0:
             raise MailVeriError(data.get("message", "Failed to retrieve balance"))
 
-        return {
+        result = {
             "balance": data.get("balance", 0),
             "message": data.get("message", ""),
         }
+        # Daily-quota accounts (e.g. lifetime deals) can verify via their daily allowance even at 0 credits.
+        if data.get("daily_limit"):
+            for key in ("daily_limit", "daily_remaining", "daily_used"):
+                result[key] = data.get(key, 0)
+            result["message"] = (
+                f"{result['message']}. Daily quota: {result['daily_remaining']} of "
+                f"{result['daily_limit']} verifications remaining today"
+            ).lstrip(". ")
+        elif (result["balance"] or 0) <= 0 and "pricing" not in str(result["message"]).lower():
+            result["message"] = f"{result['message']}. {TOPUP_HINT}".lstrip(". ")
+        return result
 
     async def verify_email(self, email: str) -> Dict[str, Any]:
         """Verify a single email address."""
@@ -95,36 +130,69 @@ class MailVeriClient:
         if resp.status_code in (401, 403):
             raise AuthenticationError("Invalid or unauthorized API key. Check your MAILVERI_API_KEY.")
         if resp.status_code == 429:
-            raise MailVeriError("Rate limit exceeded (1 request/second for single verify). Please wait a moment.")
+            raise MailVeriError(
+                "Rate limit exceeded (10 requests/second, up to 5 checks at a time for single verify). Please wait a moment."
+            )
 
         try:
             data = resp.json()
         except Exception:
-            raise MailVeriError(f"Server returned invalid JSON (HTTP {resp.status_code}): {resp.text[:200]}")
+            raise MailVeriError(_upstream_error(resp))
 
         error_code = data.get("error", 0)
         if error_code == 2:
-            raise InsufficientCreditsError(data.get("message", "Not enough credits to verify email"))
+            raw_msg = data.get("message", "Not enough credits to verify email")
+            if "pricing" not in str(raw_msg).lower():
+                raw_msg = f"{raw_msg}. {TOPUP_HINT}"
+            raise InsufficientCreditsError(raw_msg)
         elif error_code != 0:
             raise MailVeriError(data.get("message", "Failed to verify email"))
 
         status = data.get("status", "UNKNOWN")
         is_deliverable = status in ["VALID", "ROLE_ACCOUNT"]
+        credits_used = data.get("credits_used")
+        if credits_used is None:
+            credits_used = 0 if status == "UNKNOWN" else 1
 
-        return {
+        result = {
             "mail": data.get("mail", email),
             "email": email,
             "status": status,
             "is_deliverable": is_deliverable,
             "balance": data.get("balance"),
+            "credits_used": credits_used,
+            "quality_score": data.get("quality_score"),
+            "is_forwarding": data.get("is_forwarding"),
             "message": data.get("message", ""),
         }
+        if data.get("daily_limit"):
+            result["daily_limit"] = data.get("daily_limit", 0)
+            result["daily_remaining"] = data.get("daily_remaining", 0)
+        return result
 
     async def verify_batch(self, emails: List[str], filename: str = "batch.csv") -> Dict[str, Any]:
         """Submit a batch list of emails for verification (minimum 2 emails)."""
         if isinstance(emails, str):
-            emails = [e.strip() for e in emails.replace("\n", ",").split(",") if e.strip()]
-        clean_emails = [e.strip().lower() for e in emails if e and "@" in e.strip()]
+            raw_candidates = re.split(r"[\r\n,]+", emails)
+        else:
+            raw_candidates = []
+            for entry in emails:
+                if isinstance(entry, str):
+                    raw_candidates.extend(re.split(r"[\r\n]+", entry))
+
+        # Preserve valid '+'/'-'-prefixed emails; spreadsheet formula neutralization happens on server CSV export.
+        clean_emails: List[str] = []
+        for raw in raw_candidates:
+            if not raw:
+                continue
+            candidate = raw.strip().lower()
+            if not candidate:
+                continue
+            local, sep, domain = candidate.partition("@")
+            if not (local and sep and domain) or any(ch.isspace() for ch in candidate):
+                continue
+            clean_emails.append(candidate)
+
         unique_emails = list(dict.fromkeys(clean_emails))
 
         if len(unique_emails) < 2:
@@ -133,11 +201,16 @@ class MailVeriClient:
         if len(unique_emails) > 100_000:
             raise ValueError("Batch size exceeds maximum of 100,000 emails.")
 
+        raw_name = (filename or "").replace("\\", "/").replace("\r", "").replace("\n", "").replace("\x00", "").strip()
+        safe_filename = os.path.basename(raw_name).strip()
+        if safe_filename in ("", ".", ".."):
+            safe_filename = "batch.csv"
+
         csv_content = "\n".join(unique_emails) + "\n"
         file_obj = io.BytesIO(csv_content.encode("utf-8"))
 
         url = f"{self.base_url}/v1/verify-mails/"
-        files = {"file": (filename, file_obj, "text/csv")}
+        files = {"file": (safe_filename, file_obj, "text/csv")}
         resp = await self._request("POST", url, files=files)
 
         if resp.status_code in (401, 403):
@@ -146,10 +219,13 @@ class MailVeriClient:
         try:
             data = resp.json()
         except Exception:
-            raise MailVeriError(f"Server returned invalid JSON (HTTP {resp.status_code}): {resp.text[:200]}")
+            raise MailVeriError(_upstream_error(resp))
 
         if data.get("error") != 0:
-            raise MailVeriError(data.get("message", "Failed to submit batch"))
+            raw_msg = data.get("message", "Failed to submit batch")
+            if "credit" in str(raw_msg).lower() and "pricing" not in str(raw_msg).lower():
+                raw_msg = f"{raw_msg}. {TOPUP_HINT}"
+            raise MailVeriError(raw_msg)
 
         return {
             "id": data.get("id"),
@@ -174,7 +250,7 @@ class MailVeriClient:
         try:
             data = resp.json()
         except Exception:
-            raise MailVeriError(f"Server returned invalid JSON (HTTP {resp.status_code}): {resp.text[:200]}")
+            raise MailVeriError(_upstream_error(resp))
 
         if data.get("error") != 0:
             raise MailVeriError(data.get("message", f"Job {job_id} not found or inaccessible"))
@@ -185,11 +261,11 @@ class MailVeriClient:
             "status": data.get("status", ""),
             "percent": data.get("percent", 0),
             "download_link": data.get("download_link", ""),
-            "is_finished": data.get("status") in ["DONE", "CANCELED"],
+            "is_finished": data.get("status") in ["DONE", "CANCELED", "MERGED"],
         }
 
     async def delete_batch(self, job_id: str) -> Dict[str, Any]:
-        """Delete/cancel a batch verification list."""
+        """Delete a finished or canceled batch verification list (running lists are rejected)."""
         job_id = job_id.strip()
         if not job_id:
             raise ValueError("Missing job_id")
@@ -203,7 +279,7 @@ class MailVeriClient:
         try:
             data = resp.json()
         except Exception:
-            raise MailVeriError(f"Server returned invalid JSON (HTTP {resp.status_code}): {resp.text[:200]}")
+            raise MailVeriError(_upstream_error(resp))
 
         if data.get("error") != 0:
             raise MailVeriError(data.get("message", f"Failed to delete job {job_id}"))
@@ -228,6 +304,8 @@ class MailVeriClient:
             format: Result file format ('zip' or 'csv'). Default: 'zip'.
             status: Optional comma-separated deliverability statuses for CSV export
                     (e.g. 'VALID,ROLE_ACCOUNT', 'VALID', 'INVALID', 'DISPOSABLE').
+                    Defaults to 'VALID,ROLE_ACCOUNT' when omitted on CSV export
+                    (use format='zip' or pass desired statuses explicitly to include other rows).
             columns: Optional column structure for CSV export:
                      - 'original': Original file with MailVeri status column (default)
                      - 'compact': Email and Status columns

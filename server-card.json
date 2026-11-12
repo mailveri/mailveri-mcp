@@ -1,0 +1,237 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/mcp-server-card/v1.json",
+  "version": "1.0",
+  "protocolVersion": "2025-11-25",
+  "serverInfo": {
+    "name": "mailveri",
+    "title": "MailVeri Email Verification",
+    "version": "2.0.0"
+  },
+  "description": "MailVeri Email Verification MCP Server. Real-time deliverability checks, credit balance queries, and bulk email verification.",
+  "iconUrl": "https://mailveri.com/images/logo.png",
+  "documentationUrl": "https://mailveri.com/docs/mcp/",
+  "transport": {
+    "type": "streamable-http",
+    "endpoint": "/mcp"
+  },
+  "capabilities": {
+    "tools": {
+      "listChanged": false
+    },
+    "resources": {
+      "subscribe": false,
+      "listChanged": false
+    },
+    "prompts": {
+      "listChanged": false
+    }
+  },
+  "authentication": {
+    "required": true,
+    "schemes": [
+      "apiKey",
+      "bearer",
+      "custom"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "apiKey": {
+        "type": "string",
+        "title": "API Key",
+        "description": "Your MailVeri API Key from https://app.mailveri.com/api-keys/",
+        "x-from": {
+          "header": "x-api-key"
+        }
+      }
+    },
+    "required": [
+      "apiKey"
+    ]
+  },
+  "tools": [
+    {
+      "name": "mailveri_verify_email",
+      "description": "Verify a single email address using MailVeri.\n\n        Returns deliverability status:\n        - VALID: Mailbox exists and can receive emails\n        - INVALID: Mailbox does not exist, disabled, or syntax error\n        - DISPOSABLE: Temporary / throwaway email address\n        - ROLE_ACCOUNT: Verified deliverable role address (e.g. admin@, support@, info@, contact@) \u2014 only returned after confirming the mailbox is VALID and not catch-all\n        - CATCH_ALL: Domain accepts all incoming emails\n        - FULL_INBOX: Mailbox is full\n        - UNKNOWN: Mail server could not be reached or timed out (0 credits charged)\n\n        Also returns credits_used (1 on conclusive verdicts, 0 on UNKNOWN),\n        quality_score (0-100), is_forwarding, and remaining credit balance.\n        Daily-quota accounts also get daily_limit and daily_remaining; a billed\n        check is taken from the daily quota first, so balance may not change.\n\n        Rate limit: 10 requests per second (up to 5 checks at a time).\n        ",
+      "inputSchema": {
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "mailveri_verify_emailArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Verify Single Email",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "mailveri_get_balance",
+      "description": "Check your current verification credit balance on MailVeri.\n\n        Returns the number of remaining credits available for verification.\n        Accounts with a daily verification quota also get daily_limit,\n        daily_remaining and daily_used (verifications left today).\n        ",
+      "inputSchema": {
+        "properties": {},
+        "title": "mailveri_get_balanceArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Check Credit Balance",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "mailveri_download_batch_result",
+      "description": "Get download URL for completed batch verification results.\n\n        Supports downloading the full ZIP archive or custom filtered CSV files.\n\n        Args:\n            job_id: The completed batch ID (required).\n            format: Result file format ('zip' or 'csv'). Default: 'zip'.\n            status: Optional comma-separated deliverability statuses for CSV export\n                    (e.g. 'VALID,ROLE_ACCOUNT', 'VALID', 'INVALID', 'DISPOSABLE').\n                    Defaults to 'VALID,ROLE_ACCOUNT' when omitted on CSV export\n                    (use format='zip' or pass desired statuses explicitly to include other rows).\n            columns: Optional column structure for CSV export:\n                     - 'original': Original file with MailVeri status column (default)\n                     - 'compact': Email and Status columns\n                     - 'email': Email address only\n        ",
+      "inputSchema": {
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Format"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "columns": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Columns"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "mailveri_download_batch_resultArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Get Batch Result Download URL",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "mailveri_verify_batch",
+      "description": "Submit a list of emails for bulk verification (minimum 2 unique emails).\n\n        The list is queued on MailVeri's backend for asynchronous distributed verification.\n        Returns a job ID that can be tracked with mailveri_get_batch_status.\n        ",
+      "inputSchema": {
+        "properties": {
+          "emails": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Emails",
+            "type": "array"
+          },
+          "filename": {
+            "default": "batch.csv",
+            "title": "Filename",
+            "type": "string"
+          }
+        },
+        "required": [
+          "emails"
+        ],
+        "title": "mailveri_verify_batchArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Submit Bulk Verification Batch",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "mailveri_get_batch_status",
+      "description": "Check progress and status of an ongoing bulk email verification job.\n\n        Returns percent completion (0 - 100%), current status (QUEUED, PROCESSING, DONE, CANCELED, MERGED),\n        and a secure download link for results when complete.\n        ",
+      "inputSchema": {
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "mailveri_get_batch_statusArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Check Batch Verification Status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "mailveri_delete_batch",
+      "description": "Delete a finished or canceled bulk email verification job from your account.\n\n        A job that is still queued or processing cannot be deleted (the API rejects it):\n        wait for it to finish, or cancel it from the MailVeri dashboard first.\n        ",
+      "inputSchema": {
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "mailveri_delete_batchArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Delete Verification Batch",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    }
+  ],
+  "resources": [],
+  "prompts": []
+}
