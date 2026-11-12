@@ -1,5 +1,6 @@
 # MailVeri MCP Server 🚀
 
+[![PyPI](https://img.shields.io/pypi/v/mailveri-mcp?style=flat-square&color=006dad)](https://pypi.org/project/mailveri-mcp/)
 [![Documentation](https://img.shields.io/badge/Docs-mailveri.com%2Fdocs%2Fmcp-purple?style=flat-square)](https://mailveri.com/docs/mcp/)
 [![Website](https://img.shields.io/badge/Website-mailveri.com-blue?style=flat-square)](https://mailveri.com)
 [![Smithery](https://img.shields.io/badge/Smithery-mailveri%2Fmailveri--mcp-brightgreen?style=flat-square)](https://registry.smithery.ai/servers/mailveri/mailveri-mcp)
@@ -11,7 +12,7 @@ Official [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server
 > 📖 **Interactive Documentation**: For advanced client configurations, tool parameters, and error codes, visit our official [MailVeri MCP Documentation](https://mailveri.com/docs/mcp/).  
 > 🧠 **Agent Skill (`SKILL.md`)**: Includes [`SKILL.md`](SKILL.md) with pre-send deliverability routing rules (`VALID`, `ROLE_ACCOUNT` for SMBs, `CATCH_ALL`, zero-cost `UNKNOWN`) for Claude Code, Cursor, Hark, OpenClaw, and AgentMail (`agentmail.to`) pipelines.  
 > 📰 **Step-by-step Tutorial**: Read our comprehensive guide on [How to Verify Emails Directly in Claude, Cursor & Windsurf](https://mailveri.com/blog/mailveri-mcp-email-verification-ai-agents).  
-> ⚡ **Official Registries**: Listed on [Glama.ai](https://glama.ai/mcp/servers/mailveri/mailveri-mcp) and indexed in the [Smithery Registry (`mailveri/mailveri-mcp`)](https://registry.smithery.ai/servers/mailveri/mailveri-mcp).
+> ⚡ **Official Registries**: Published on [PyPI (`mailveri-mcp`)](https://pypi.org/project/mailveri-mcp/), listed on [Glama.ai](https://glama.ai/mcp/servers/mailveri/mailveri-mcp), and indexed in the [Smithery Registry (`mailveri/mailveri-mcp`)](https://registry.smithery.ai/servers/mailveri/mailveri-mcp).
 
 This server enables AI assistants (**Claude Desktop**, **Claude Code**, **Cursor**, **Windsurf**, **Codex**, **Antigravity**, **OpenCode**, **Pi**, **Oh My Pi**, etc.) to verify email deliverability, check mailbox existence, check credit balances, and manage bulk verification batches directly from chat.
 
@@ -59,8 +60,6 @@ Add this configuration to your Claude Desktop config file:
     "mailveri": {
       "command": "uvx",
       "args": [
-        "--from",
-        "git+https://github.com/mailveri/mailveri-mcp",
         "mailveri-mcp"
       ],
       "env": {
@@ -80,7 +79,7 @@ Add this configuration to your Claude Desktop config file:
 Run with Anthropic's Claude Code CLI:
 
 ```bash
-claude mcp add mailveri -e MAILVERI_API_KEY=YOUR_MAILVERI_API_KEY -- uvx --from git+https://github.com/mailveri/mailveri-mcp mailveri-mcp
+claude mcp add mailveri -e MAILVERI_API_KEY=YOUR_MAILVERI_API_KEY -- uvx mailveri-mcp
 ```
 
 Or add to `~/.claude.json`:
@@ -91,8 +90,6 @@ Or add to `~/.claude.json`:
     "mailveri": {
       "command": "uvx",
       "args": [
-        "--from",
-        "git+https://github.com/mailveri/mailveri-mcp",
         "mailveri-mcp"
       ],
       "env": {
@@ -115,8 +112,6 @@ Add to your Codex config (`~/.codex/config.json`):
     "mailveri": {
       "command": "uvx",
       "args": [
-        "--from",
-        "git+https://github.com/mailveri/mailveri-mcp",
         "mailveri-mcp"
       ],
       "env": {
@@ -135,7 +130,7 @@ In Cursor, open **Settings** > **Features** > **MCP Servers** > **Add New MCP Se
 
 - **Name**: `mailveri`
 - **Type**: `command`
-- **Command**: `uvx --from git+https://github.com/mailveri/mailveri-mcp mailveri-mcp`
+- **Command**: `uvx mailveri-mcp`
 - **Environment Variables**:
   - `MAILVERI_API_KEY`: `YOUR_MAILVERI_API_KEY`
 
@@ -147,8 +142,6 @@ Or add to `.cursor/mcp.json`:
     "mailveri": {
       "command": "uvx",
       "args": [
-        "--from",
-        "git+https://github.com/mailveri/mailveri-mcp",
         "mailveri-mcp"
       ],
       "env": {
@@ -171,8 +164,6 @@ Add to your Windsurf configuration file (`~/.codeium/windsurf/mcp_config.json`):
     "mailveri": {
       "command": "uvx",
       "args": [
-        "--from",
-        "git+https://github.com/mailveri/mailveri-mcp",
         "mailveri-mcp"
       ],
       "env": {
@@ -195,8 +186,6 @@ Add to your tool's MCP configuration (`opencode.json`, `~/.pi/config.json`, `~/.
     "mailveri": {
       "command": "uvx",
       "args": [
-        "--from",
-        "git+https://github.com/mailveri/mailveri-mcp",
         "mailveri-mcp"
       ],
       "env": {

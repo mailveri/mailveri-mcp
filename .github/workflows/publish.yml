@@ -1,0 +1,91 @@
+# PyPI Trusted Publishing (OIDC) workflow for mailveri-mcp.
+# Configure on https://pypi.org/manage/account/publishing/ with:
+#   PyPI Project Name: mailveri-mcp
+#   Owner:             mailveri
+#   Repository name:   mailveri-mcp
+#   Workflow name:     publish.yml
+#   Environment name:  (leave blank)
+
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and verify distribution archives
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify release tag matches pyproject.toml version
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, sys, tomllib
+          raw_tag = os.environ["RELEASE_TAG"]
+          tag_version = raw_tag[1:] if raw_tag.startswith("v") else raw_tag
+          pkg_version = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          if tag_version != pkg_version:
+              sys.exit(f"Release tag {raw_tag!r} does not match pyproject.toml version {pkg_version!r}")
+          print(f"Verified release tag {raw_tag} matches package version {pkg_version}")
+          PY
+
+      - name: Install package and build tooling
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m pip install .
+
+      - name: Verify server-card.json matches runtime server metadata
+        run: |
+          python - <<'PY'
+          import asyncio, json, pathlib, sys
+          from mailveri_mcp.server import create_server, generate_server_card
+          expected = asyncio.run(generate_server_card(create_server(hosted=True)))
+          actual = json.loads(pathlib.Path("server-card.json").read_text(encoding="utf-8"))
+          if actual != expected:
+              sys.exit("server-card.json is out of sync with generate_server_card()")
+          print("Verified server-card.json matches runtime metadata")
+          PY
+
+      - name: Build sdist and wheel
+        run: |
+          rm -rf dist build *.egg-info tests
+          python -m build
+          twine check dist/*
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI (OIDC)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
