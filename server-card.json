@@ -5,11 +5,11 @@
   "serverInfo": {
     "name": "mailveri",
     "title": "MailVeri Email Verification",
-    "version": "2.0.0"
+    "version": "2.1.0"
   },
   "description": "MailVeri Email Verification MCP Server. Real-time deliverability checks, credit balance queries, and bulk email verification.",
   "iconUrl": "https://mailveri.com/images/logo.png",
-  "documentationUrl": "https://mailveri.com/docs/mcp/",
+  "documentationUrl": "https://mailveri.com/docs/mcp",
   "transport": {
     "type": "streamable-http",
     "endpoint": "/mcp"
@@ -29,6 +29,7 @@
   "authentication": {
     "required": true,
     "schemes": [
+      "oauth2",
       "apiKey",
       "bearer",
       "custom"
@@ -53,7 +54,7 @@
   "tools": [
     {
       "name": "mailveri_verify_email",
-      "description": "Verify a single email address using MailVeri.\n\n        Returns deliverability status:\n        - VALID: Mailbox exists and can receive emails\n        - INVALID: Mailbox does not exist, disabled, or syntax error\n        - DISPOSABLE: Temporary / throwaway email address\n        - ROLE_ACCOUNT: Verified deliverable role address (e.g. admin@, support@, info@, contact@) \u2014 only returned after confirming the mailbox is VALID and not catch-all\n        - CATCH_ALL: Domain accepts all incoming emails\n        - FULL_INBOX: Mailbox is full\n        - UNKNOWN: Mail server could not be reached or timed out (0 credits charged)\n\n        Also returns credits_used (1 on conclusive verdicts, 0 on UNKNOWN),\n        quality_score (0-100), is_forwarding, and remaining credit balance.\n        Daily-quota accounts also get daily_limit and daily_remaining; a billed\n        check is taken from the daily quota first, so balance may not change.\n\n        Rate limit: 10 requests per second (up to 5 checks at a time).\n        ",
+      "description": "Verify a single email address using MailVeri.\n\n        Returns deliverability status:\n        - VALID: Mailbox exists and can receive emails\n        - INVALID: Mailbox does not exist, disabled, or syntax error\n        - DISPOSABLE: Temporary / throwaway email address\n        - ROLE_ACCOUNT: Verified deliverable role address (e.g. admin@, support@, info@, contact@) \u2014 only returned after confirming the mailbox is VALID and not catch-all\n        - CATCH_ALL: Domain accepts all incoming emails\n        - FULL_INBOX: Mailbox is full\n        - UNKNOWN: Mail server could not be reached or timed out (0 credits charged)\n\n        Also returns credits_used (1 on conclusive verdicts, 0 on UNKNOWN),\n        quality_score (0-100), is_forwarding, and remaining credit balance.\n        Daily-quota accounts also get daily_limit and daily_remaining; a billed\n        check is taken from the daily quota first, so balance may not change.\n\n        Rate limit: 10\u201350 requests per second (up to 5\u201340 concurrent checks, depending on account tier).\n        The hosted endpoint (mcp.mailveri.com) allows up to 10 requests per second and 5 simultaneous\n        requests per client; run the server locally (uvx mailveri-mcp) to use your full account limits.\n        ",
       "inputSchema": {
         "properties": {
           "email": {
@@ -185,7 +186,7 @@
     },
     {
       "name": "mailveri_get_batch_status",
-      "description": "Check progress and status of an ongoing bulk email verification job.\n\n        Returns percent completion (0 - 100%), current status (QUEUED, PROCESSING, DONE, CANCELED, MERGED),\n        and a secure download link for results when complete.\n        ",
+      "description": "Check progress and status of an ongoing bulk email verification job.\n\n        Returns percent completion (0 - 100%), current status (QUEUED, PROCESSING, CANCELING, CANCELED, DONE, MERGED),\n        and a secure download link for results when complete.\n        ",
       "inputSchema": {
         "properties": {
           "job_id": {

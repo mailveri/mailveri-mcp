@@ -13,7 +13,7 @@ Pick the tool that matches list size and latency requirements:
 
 | Workload | MCP Tool | REST Endpoint | Limits & Concurrency |
 | :--- | :--- | :--- | :--- |
-| **Single check / pre-send gate (`1–49` emails)** | `mailveri_verify_email(email)` | `POST /v1/verify-mail/` | **10 requests/second**, up to **5 concurrent** in-flight checks |
+| **Single check / pre-send gate (`1–49` emails)** | `mailveri_verify_email(email)` | `POST /v1/verify-mail/` | **10–50 requests/second**, up to **5–40 concurrent** in-flight checks depending on account tier (hosted `mcp.mailveri.com`: up to 10 req/s and 5 simultaneous requests per client; run `uvx mailveri-mcp` locally for full account limits) |
 | **Bulk list scrubbing (`2–100,000` emails in MCP; up to `1,000,000` via REST)** | `mailveri_verify_batch(emails, filename)` | `POST /v1/verify-mails/` | Asynchronous background job; poll with `mailveri_get_batch_status(job_id)` |
 | **Export filtered batch CSV** | `mailveri_download_batch_result(job_id, format="csv", status="VALID,ROLE_ACCOUNT", columns="email")` | `GET /v1/download-result/` | Filter by comma-separated `status` (`VALID`, `ROLE_ACCOUNT`, `CATCH_ALL`, `INVALID`, `DISPOSABLE`) and `columns` (`original`, `compact`, `email`) |
 | **Credit balance check** | `mailveri_get_balance()` | `GET /v1/get-balance/` | Unthrottled read-only check; returns `balance` (plus `daily_limit`, `daily_remaining`, `daily_used` when a daily quota is active) |
@@ -48,7 +48,7 @@ When an agent dispatches email through **AgentMail** (`agentmail.to`), Amazon SE
    - Proceed with sending only if `status == "VALID"` (or `status in ("VALID", "ROLE_ACCOUNT")` when targeting SMBs/agencies).
 2. **Batch campaign pre-flight (`mailveri_verify_batch`)**:
    - Submit the prospect list via `mailveri_verify_batch(emails=prospect_list, filename="campaign.csv")`.
-   - Poll `mailveri_get_batch_status(job_id)` until `is_finished` is `true` (`status == "DONE"`).
+   - Poll `mailveri_get_batch_status(job_id)` until `is_finished` is `true` (`status` in `("DONE", "CANCELED", "MERGED")`).
    - Call `mailveri_download_batch_result(job_id=job_id, format="csv", status="VALID,ROLE_ACCOUNT", columns="email")` to fetch only verified deliverable recipients.
 
 ---

@@ -130,8 +130,14 @@ class MailVeriClient:
         if resp.status_code in (401, 403):
             raise AuthenticationError("Invalid or unauthorized API key. Check your MAILVERI_API_KEY.")
         if resp.status_code == 429:
+            if "too many checks running at once" in (resp.text or "").lower():
+                raise MailVeriError(
+                    "Rate or concurrency limit exceeded: too many checks running at once for single email verification "
+                    "(up to 5–40 concurrent checks depending on account tier). Please retry shortly."
+                )
             raise MailVeriError(
-                "Rate limit exceeded (10 requests/second, up to 5 checks at a time for single verify). Please wait a moment."
+                "Rate or concurrency limit exceeded for single email verification "
+                "(10–50 requests/second and up to 5–40 concurrent checks depending on account tier). Please retry shortly."
             )
 
         try:
@@ -196,7 +202,7 @@ class MailVeriClient:
         unique_emails = list(dict.fromkeys(clean_emails))
 
         if len(unique_emails) < 2:
-            raise ValueError("Batch verification requires at least 2 valid unique email addresses.")
+            raise ValueError("Batch verification requires at least 2 valid unique email addresses; use mailveri_verify_email for a single address.")
 
         if len(unique_emails) > 100_000:
             raise ValueError("Batch size exceeds maximum of 100,000 emails.")
@@ -223,7 +229,9 @@ class MailVeriClient:
 
         if data.get("error") != 0:
             raw_msg = data.get("message", "Failed to submit batch")
-            if "credit" in str(raw_msg).lower() and "pricing" not in str(raw_msg).lower():
+            if data.get("error") == 4 and data.get("email"):
+                raw_msg = f"{raw_msg} (1 valid email remained: {data['email']}; use mailveri_verify_email instead)."
+            elif "credit" in str(raw_msg).lower() and "pricing" not in str(raw_msg).lower():
                 raw_msg = f"{raw_msg}. {TOPUP_HINT}"
             raise MailVeriError(raw_msg)
 

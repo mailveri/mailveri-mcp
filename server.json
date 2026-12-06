@@ -1,0 +1,73 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.mailveri/mailveri-mcp",
+  "title": "MailVeri Email Verification",
+  "description": "Real-time & bulk email verification with catch-all, disposable, and zero-cost UNKNOWN detection.",
+  "version": "2.1.0",
+  "websiteUrl": "https://mailveri.com/docs/mcp",
+  "repository": {
+    "url": "https://github.com/mailveri/mailveri-mcp",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://mailveri.com/brand/mailveri-icon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ]
+    },
+    {
+      "src": "https://mailveri.com/android-chrome-512x512.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "512x512"
+      ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.mailveri.com/mcp",
+      "headers": [
+        {
+          "name": "X-API-Key",
+          "description": "Your MailVeri API Key from https://app.mailveri.com/api-keys/",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    },
+    {
+      "type": "sse",
+      "url": "https://mcp.mailveri.com/sse",
+      "headers": [
+        {
+          "name": "X-API-Key",
+          "description": "Your MailVeri API Key from https://app.mailveri.com/api-keys/",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "mailveri-mcp",
+      "version": "2.1.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "MAILVERI_API_KEY",
+          "description": "Your MailVeri API Key from https://app.mailveri.com/api-keys/",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

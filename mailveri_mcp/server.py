@@ -1,11 +1,13 @@
 import argparse
 from collections import OrderedDict
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 import hashlib
+import json
 import logging
 import os
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -226,13 +228,187 @@ class MultiTenantSseServerTransport(SseServerTransport):
             self.session_api_keys.pop(session_id.hex, None)
 
 
+# OAuth 2.1 Resource Server primitives (pure Python; RFC 9728 / MCP auth spec)
+OAUTH_ACCESS_TOKEN_PREFIX = "mvo_at_"
+TOOL_REQUIRED_SCOPES: Dict[str, str] = {
+    "mailveri_get_balance": "mcp:read",
+    "mailveri_get_batch_status": "mcp:read",
+    "mailveri_download_batch_result": "mcp:read",
+    "mailveri_verify_email": "mcp:verify",
+    "mailveri_verify_batch": "mcp:batch",
+    "mailveri_delete_batch": "mcp:batch",
+}
+
+
+def _sanitize_header_param(value: str) -> str:
+    return value.replace("\r", " ").replace("\n", " ").replace('"', "'").strip()
+
+
+@dataclass(frozen=True)
+class OAuthResourceConfig:
+    """RFC 9728 Protected Resource Metadata configuration for MailVeri MCP."""
+
+    public_base_url: str
+    authorization_servers: Tuple[str, ...]
+    scopes_supported: Tuple[str, ...] = ("mcp:read", "mcp:verify", "mcp:batch")
+    resource_name: str = "MailVeri Email Verification MCP"
+    resource_documentation: str = "https://mailveri.com/docs/mcp"
+    bearer_methods_supported: Tuple[str, ...] = ("header",)
+
+    def _normalized_base(self) -> str:
+        return self.public_base_url.rstrip("/")
+
+    def _normalized_path(self, resource_path: str = "") -> str:
+        if not resource_path or resource_path == "/":
+            return ""
+        return "/" + resource_path.strip("/")
+
+    def resource_url(self, resource_path: str = "") -> str:
+        return f"{self._normalized_base()}{self._normalized_path(resource_path)}"
+
+    def resource_metadata_url(self, resource_path: str = "") -> str:
+        return f"{self._normalized_base()}/.well-known/oauth-protected-resource{self._normalized_path(resource_path)}"
+
+    def protected_resource_metadata(self, resource_path: str = "") -> Dict[str, Any]:
+        return {
+            "resource": self.resource_url(resource_path),
+            "authorization_servers": list(self.authorization_servers),
+            "bearer_methods_supported": list(self.bearer_methods_supported),
+            "scopes_supported": list(self.scopes_supported),
+            "resource_name": self.resource_name,
+            "resource_documentation": self.resource_documentation,
+        }
+
+    def www_authenticate_header(
+        self,
+        resource_path: str = "",
+        *,
+        error: Optional[str] = None,
+        error_description: Optional[str] = None,
+        scope: Optional[str] = None,
+    ) -> str:
+        parts = [
+            'realm="mailveri-mcp"',
+            f'resource_metadata="{_sanitize_header_param(self.resource_metadata_url(resource_path))}"',
+        ]
+        if error:
+            parts.append(f'error="{_sanitize_header_param(error)}"')
+        if error_description:
+            parts.append(f'error_description="{_sanitize_header_param(error_description)}"')
+        effective_scope = scope if scope is not None else " ".join(self.scopes_supported)
+        if effective_scope:
+            parts.append(f'scope="{_sanitize_header_param(effective_scope)}"')
+        return "Bearer " + ", ".join(parts)
+
+
+@dataclass(frozen=True)
+class OAuthVerifyResult:
+    """Result returned by an injected async OAuth access-token verifier callback."""
+
+    valid: bool
+    client_id: str = ""
+    scopes: Tuple[str, ...] = ()
+    error: str = ""
+    error_description: str = ""
+    missing_scopes: Tuple[str, ...] = ()
+
+
+class _BodyTooLargeError(Exception):
+    pass
+
+
+class _ClientDisconnectedError(Exception):
+    pass
+
+
+_DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
+
+
+async def _read_bounded_http_body(
+    receive: Receive, max_bytes: int, content_length: Optional[str] = None
+) -> bytes:
+    """Read an ASGI HTTP request body up to max_bytes, raising typed errors on overflow or disconnect."""
+    if content_length is not None:
+        try:
+            declared = int(content_length)
+        except ValueError as exc:
+            raise _BodyTooLargeError("Invalid Content-Length") from exc
+        if declared < 0 or declared > max_bytes:
+            raise _BodyTooLargeError("Declared Content-Length exceeds max_bytes")
+    chunks = bytearray()
+    while True:
+        message = await receive()
+        msg_type = message.get("type")
+        if msg_type == "http.disconnect":
+            raise _ClientDisconnectedError("Client disconnected while sending request body")
+        if msg_type != "http.request":
+            continue
+        chunk = message.get("body", b"")
+        if chunk:
+            if len(chunks) + len(chunk) > max_bytes:
+                raise _BodyTooLargeError("Request body exceeds max_bytes")
+            chunks.extend(chunk)
+        if not message.get("more_body", False):
+            break
+    return bytes(chunks)
+
+
+def _extract_required_scopes_from_mcp_body(raw_body: bytes) -> Tuple[str, ...]:
+    """Extract required OAuth scopes for any JSON-RPC tools/call messages in an MCP POST body."""
+    if not raw_body:
+        return ()
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        return ()
+    items = payload if isinstance(payload, list) else [payload] if isinstance(payload, dict) else []
+    needed: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("method") != "tools/call":
+            continue
+        params = item.get("params")
+        if isinstance(params, dict):
+            tool_name = params.get("name")
+            if isinstance(tool_name, str) and tool_name in TOOL_REQUIRED_SCOPES:
+                needed.add(TOOL_REQUIRED_SCOPES[tool_name])
+    return tuple(sorted(needed))
+
+
+def _is_oauth_token_from_non_bearer_source(request: Request) -> bool:
+    """True if an mvo_at_ OAuth token was sent via ?api_key=, ?token=, or X-API-Key instead of Authorization Bearer."""
+    qp = request.query_params
+    for param in ("api_key", "token"):
+        for val in qp.getlist(param):
+            if val.strip().startswith(OAUTH_ACCESS_TOKEN_PREFIX):
+                return True
+    for val in request.headers.getlist("x-api-key"):
+        if val.strip().startswith(OAUTH_ACCESS_TOKEN_PREFIX):
+            return True
+    return False
+
+
+def _replay_body_receive(body: bytes, downstream_receive: Receive) -> Receive:
+    """Replay already-read body bytes once, then delegate subsequent receive() awaits (for SSE disconnect checks)."""
+    replayed = False
+
+    async def _receive() -> Dict[str, Any]:
+        nonlocal replayed
+        if not replayed:
+            replayed = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await downstream_receive()
+
+    return _receive
+
+
 class MultiTenantStreamableHTTPApp:
     """Multi-tenant ASGI handler for MCP Streamable HTTP (/mcp).
 
-    Runs stateless by default so unvalidated keys cannot exhaust a stateful session pool,
-    requires the caller's API key on every request (never inheriting credentials from
-    Mcp-Session-Id alone), and passes the gate-authenticated key directly in the ASGI scope
-    so tool execution always bills the exact principal that passed the gate.
+    Enforces caller credentials (OAuth 2.1 Bearer access token or MailVeri API key) on every /mcp
+    request including initialize and tools/list so OAuth-capable clients trigger 401 WWW-Authenticate
+    discovery reliably, never inheriting credentials from Mcp-Session-Id alone.
     """
 
     def __init__(
@@ -244,6 +420,11 @@ class MultiTenantStreamableHTTPApp:
         security_settings: Optional[TransportSecuritySettings] = None,
         json_response: bool = False,
         stateless_http: bool = True,
+        oauth_config: Optional[OAuthResourceConfig] = None,
+        oauth_verifier: Optional[
+            Callable[[str, Tuple[str, ...], str], Awaitable[OAuthVerifyResult]]
+        ] = None,
+        mcp_path: str = "/mcp",
     ):
         self.mcp_app = mcp_app
         self.require_auth = require_auth
@@ -252,7 +433,29 @@ class MultiTenantStreamableHTTPApp:
         self._security = TransportSecurityMiddleware(security_settings)
         self.json_response = json_response
         self.stateless_http = stateless_http
+        self.oauth_config = oauth_config
+        self.oauth_verifier = oauth_verifier
+        self.mcp_path = mcp_path
         self._active_manager: Optional[StreamableHTTPSessionManager] = None
+
+    def _unauthorized_response(
+        self,
+        message: str,
+        *,
+        error: Optional[str] = None,
+        error_description: Optional[str] = None,
+        status_code: int = 401,
+        scope: Optional[str] = None,
+    ) -> JSONResponse:
+        headers: Dict[str, str] = {}
+        if self.oauth_config is not None:
+            headers["WWW-Authenticate"] = self.oauth_config.www_authenticate_header(
+                self.mcp_path,
+                error=error,
+                error_description=error_description,
+                scope=scope,
+            )
+        return JSONResponse({"error": 1, "message": message}, status_code=status_code, headers=headers)
 
     def _new_manager(self, *, stateless: Optional[bool] = None) -> StreamableHTTPSessionManager:
         is_stateless = self.stateless_http if stateless is None else stateless
@@ -283,9 +486,28 @@ class MultiTenantStreamableHTTPApp:
             return
 
         request = Request(scope, receive)
+        if self.require_auth and _is_oauth_token_from_non_bearer_source(request):
+            resp = self._unauthorized_response(
+                "OAuth access tokens must be sent in the Authorization: Bearer header.",
+                error="invalid_request",
+                error_description="OAuth access tokens are not accepted in query parameters or X-API-Key",
+            )
+            await resp(scope, receive, send)
+            return
+
         explicit_key = extract_request_api_key(request)
-        auth_header = request.headers.get("authorization")
-        has_invalid_auth_header = bool(auth_header and not bearer_token(auth_header))
+        has_invalid_auth_header = "authorization" in request.headers and not all(
+            bearer_token(value) for value in request.headers.getlist("authorization")
+        )
+        has_empty_api_key_header = "x-api-key" in request.headers and any(
+            not value.strip() for value in request.headers.getlist("x-api-key")
+        )
+        has_empty_query_key = any(
+            param in request.query_params
+            and any(not value.strip() for value in request.query_params.getlist(param))
+            for param in ("api_key", "token")
+        )
+        has_invalid_credential = has_invalid_auth_header or has_empty_api_key_header or has_empty_query_key
 
         key = (
             explicit_key
@@ -293,19 +515,62 @@ class MultiTenantStreamableHTTPApp:
             or (None if self.require_auth else os.environ.get("MAILVERI_API_KEY"))
         )
 
-        if self.require_auth and (not key or (has_invalid_auth_header and not explicit_key)):
-            response = JSONResponse(
-                {
-                    "error": 1,
-                    "message": (
-                        "MailVeri API key is required. Send Header 'Authorization: Bearer YOUR_API_KEY' "
-                        "or 'X-API-Key: YOUR_API_KEY' when connecting to /mcp."
-                    ),
-                },
-                status_code=401,
+        if self.require_auth and (not key or (has_invalid_credential and not explicit_key)):
+            response = self._unauthorized_response(
+                "Authentication is required. Sign in with OAuth 2.1 or send Header "
+                "'Authorization: Bearer YOUR_API_KEY' or 'X-API-Key: YOUR_API_KEY' when connecting to /mcp."
             )
             await response(scope, receive, send)
             return
+
+        verified_oauth: Optional[OAuthVerifyResult] = None
+        if (
+            self.require_auth
+            and self.oauth_verifier is not None
+            and key
+            and key.startswith(OAUTH_ACCESS_TOKEN_PREFIX)
+        ):
+            required_scopes: Tuple[str, ...] = ()
+            if request.method == "POST":
+                max_bytes = (
+                    self.mcp_app.settings.max_request_body_size
+                    if self.mcp_app.settings.max_request_body_size is not None
+                    else _DEFAULT_MAX_BODY_BYTES
+                )
+                try:
+                    raw_body = await _read_bounded_http_body(
+                        receive, max_bytes, request.headers.get("content-length")
+                    )
+                except _BodyTooLargeError:
+                    resp = JSONResponse({"error": 1, "message": "Request body too large"}, status_code=413)
+                    await resp(scope, receive, send)
+                    return
+                except _ClientDisconnectedError:
+                    return
+                required_scopes = _extract_required_scopes_from_mcp_body(raw_body)
+                receive = _replay_body_receive(raw_body, receive)
+
+            resource_url = self.oauth_config.resource_url(self.mcp_path) if self.oauth_config else ""
+            verified_oauth = await self.oauth_verifier(key, required_scopes, resource_url)
+            if not verified_oauth.valid:
+                if verified_oauth.error == "insufficient_scope":
+                    needed = " ".join(verified_oauth.missing_scopes or required_scopes)
+                    resp = self._unauthorized_response(
+                        verified_oauth.error_description or "Insufficient OAuth scope for this tool.",
+                        error="insufficient_scope",
+                        error_description=verified_oauth.error_description or "Insufficient scope",
+                        status_code=403,
+                        scope=needed,
+                    )
+                else:
+                    resp = self._unauthorized_response(
+                        verified_oauth.error_description or "Invalid or expired OAuth access token.",
+                        error=verified_oauth.error or "invalid_token",
+                        error_description=verified_oauth.error_description or "Invalid OAuth access token",
+                        status_code=401,
+                    )
+                await resp(scope, receive, send)
+                return
 
         if (self.stateless_http or self._active_manager is None) and request.method == "GET":
             error_response = await self._security.validate_request(request, is_post=False)
@@ -335,8 +600,9 @@ class MultiTenantStreamableHTTPApp:
         call_scope["_mailveri_api_key"] = key
         if key:
             principal_id = hashlib.sha256(key.encode("utf-8")).hexdigest()
+            scopes = list(verified_oauth.scopes) if verified_oauth is not None else []
             call_scope["user"] = AuthenticatedUser(
-                AccessToken(token="redacted", client_id=principal_id, scopes=[])
+                AccessToken(token="redacted", client_id=principal_id, scopes=scopes)
             )
 
         if self._active_manager is not None:
@@ -409,7 +675,9 @@ def create_server(
         Daily-quota accounts also get daily_limit and daily_remaining; a billed
         check is taken from the daily quota first, so balance may not change.
 
-        Rate limit: 10 requests per second (up to 5 checks at a time).
+        Rate limit: 10–50 requests per second (up to 5–40 concurrent checks, depending on account tier).
+        The hosted endpoint (mcp.mailveri.com) allows up to 10 requests per second and 5 simultaneous
+        requests per client; run the server locally (uvx mailveri-mcp) to use your full account limits.
         """
         c = _resolve_client(ctx)
         try:
@@ -529,7 +797,7 @@ def create_server(
     async def mailveri_get_batch_status(job_id: str, ctx: Context = None) -> Dict[str, Any]:
         """Check progress and status of an ongoing bulk email verification job.
 
-        Returns percent completion (0 - 100%), current status (QUEUED, PROCESSING, DONE, CANCELED, MERGED),
+        Returns percent completion (0 - 100%), current status (QUEUED, PROCESSING, CANCELING, CANCELED, DONE, MERGED),
         and a secure download link for results when complete.
         """
         c = _resolve_client(ctx)
@@ -598,7 +866,7 @@ async def generate_server_card(app: FastMCP, base_url: Optional[str] = None) -> 
             "credit balance queries, and bulk email verification."
         ),
         "iconUrl": "https://mailveri.com/images/logo.png",
-        "documentationUrl": "https://mailveri.com/docs/mcp/",
+        "documentationUrl": "https://mailveri.com/docs/mcp",
         "transport": {
             "type": "streamable-http",
             "endpoint": "/mcp",
@@ -610,7 +878,7 @@ async def generate_server_card(app: FastMCP, base_url: Optional[str] = None) -> 
         },
         "authentication": {
             "required": True,
-            "schemes": ["apiKey", "bearer", "custom"],
+            "schemes": ["oauth2", "apiKey", "bearer", "custom"],
         },
         "configSchema": {
             "type": "object",
@@ -642,6 +910,10 @@ def make_sse_app(
     mcp_path: str = "/mcp",
     json_response: bool = False,
     stateless_http: bool = True,
+    oauth_config: Optional[OAuthResourceConfig] = None,
+    oauth_verifier: Optional[
+        Callable[[str, Tuple[str, ...], str], Awaitable[OAuthVerifyResult]]
+    ] = None,
 ) -> Starlette:
     """Creates a multi-tenant Starlette ASGI application serving Streamable HTTP (/mcp) and SSE (/sse)."""
     if require_auth and api_key:
@@ -680,9 +952,31 @@ def make_sse_app(
         security_settings=security_settings,
         json_response=json_response,
         stateless_http=stateless_http,
+        oauth_config=oauth_config,
+        oauth_verifier=oauth_verifier,
+        mcp_path=mcp_path,
     )
 
+    def _sse_unauthorized(
+        message: str, *, error: Optional[str] = None, error_description: Optional[str] = None
+    ) -> JSONResponse:
+        headers: Dict[str, str] = {}
+        if oauth_config is not None:
+            headers["WWW-Authenticate"] = oauth_config.www_authenticate_header(
+                sse_path,
+                error=error,
+                error_description=error_description,
+            )
+        return JSONResponse({"error": 1, "message": message}, status_code=401, headers=headers)
+
     async def sse_endpoint(request: Request) -> Response:
+        if require_auth and _is_oauth_token_from_non_bearer_source(request):
+            return _sse_unauthorized(
+                "OAuth access tokens must be sent in the Authorization: Bearer header.",
+                error="invalid_request",
+                error_description="OAuth access tokens are not accepted in query parameters or X-API-Key",
+            )
+
         explicit_key = extract_request_api_key(request)
         auth_header = request.headers.get("authorization")
         has_invalid_auth_header = bool(auth_header and not bearer_token(auth_header))
@@ -692,16 +986,20 @@ def make_sse_app(
             or (None if require_auth else os.environ.get("MAILVERI_API_KEY"))
         )
         if require_auth and (not key or (has_invalid_auth_header and not explicit_key)):
-            return JSONResponse(
-                {
-                    "error": 1,
-                    "message": (
-                        "MailVeri API key is required. Send Header 'Authorization: Bearer YOUR_API_KEY' "
-                        "or 'X-API-Key: YOUR_API_KEY' when connecting to /sse."
-                    ),
-                },
-                status_code=401,
+            return _sse_unauthorized(
+                "MailVeri API key is required. Sign in with OAuth 2.1 or send Header "
+                "'Authorization: Bearer YOUR_API_KEY' or 'X-API-Key: YOUR_API_KEY' when connecting to /sse."
             )
+
+        if require_auth and oauth_verifier is not None and key and key.startswith(OAUTH_ACCESS_TOKEN_PREFIX):
+            resource_url = oauth_config.resource_url(sse_path) if oauth_config else ""
+            verified = await oauth_verifier(key, (), resource_url)
+            if not verified.valid:
+                return _sse_unauthorized(
+                    verified.error_description or "Invalid or expired OAuth access token.",
+                    error=verified.error or "invalid_token",
+                    error_description=verified.error_description or "Invalid OAuth access token",
+                )
 
         async with transport.connect_sse(request.scope, request.receive, request._send) as streams:
             await app._mcp_server.run(
@@ -768,6 +1066,31 @@ def make_sse_app(
         Route("/", endpoint=root_endpoint, methods=["GET", "POST", "HEAD", "OPTIONS"]),
     ]
 
+    if oauth_config is not None:
+        def _prm_endpoint(resource_path: str):
+            async def _handler(request: Request) -> Response:
+                if request.method == "OPTIONS":
+                    return Response(status_code=204)
+                return JSONResponse(
+                    oauth_config.protected_resource_metadata(resource_path),
+                    headers={"Cache-Control": "public, max-age=300"},
+                )
+            return _handler
+
+        routes.extend([
+            Route("/.well-known/oauth-protected-resource", endpoint=_prm_endpoint(""), methods=["GET", "OPTIONS"]),
+            Route(
+                f"/.well-known/oauth-protected-resource/{mcp_path.strip('/')}",
+                endpoint=_prm_endpoint(mcp_path),
+                methods=["GET", "OPTIONS"],
+            ),
+            Route(
+                f"/.well-known/oauth-protected-resource/{sse_path.strip('/')}",
+                endpoint=_prm_endpoint(sse_path),
+                methods=["GET", "OPTIONS"],
+            ),
+        ])
+
     routes.extend(app._custom_starlette_routes)
     app.session_api_keys = transport.session_api_keys
 
@@ -778,7 +1101,7 @@ def make_sse_app(
                 allow_origins=["*"],
                 allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
                 allow_headers=["*"],
-                expose_headers=["Mcp-Session-Id", "MCP-Protocol-Version"],
+                expose_headers=["Mcp-Session-Id", "MCP-Protocol-Version", "WWW-Authenticate"],
             )
         ]
         if require_auth

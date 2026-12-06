@@ -1,0 +1,44 @@
+{
+  "name": "mailveri",
+  "displayName": "MailVeri",
+  "version": "2.1.0",
+  "description": "Verify email deliverability, scrub B2B prospect lists, and block disposable signups via the hosted MailVeri MCP server at mcp.mailveri.com.",
+  "author": {
+    "name": "MailVeri",
+    "email": "support@mailveri.com"
+  },
+  "publisher": "MailVeri",
+  "homepage": "https://mailveri.com/docs/mcp",
+  "repository": "https://github.com/mailveri/mailveri-mcp",
+  "license": "MIT",
+  "logo": "assets/logo.svg",
+  "keywords": [
+    "mailveri",
+    "email verification",
+    "email validation",
+    "deliverability",
+    "bounce protection",
+    "mcp"
+  ],
+  "category": "integrations",
+  "tags": [
+    "email",
+    "verification",
+    "deliverability",
+    "mcp"
+  ],
+  "variables": {
+    "type": "object",
+    "properties": {
+      "MAILVERI_API_KEY": {
+        "type": "string",
+        "title": "MailVeri API Key",
+        "description": "API key for authenticating requests to the MailVeri MCP server (create one at https://app.mailveri.com/api-keys/)."
+      }
+    },
+    "required": [
+      "MAILVERI_API_KEY"
+    ]
+  },
+  "mcpServers": "./mcp.json"
+}

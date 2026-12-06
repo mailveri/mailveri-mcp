@@ -6,69 +6,140 @@
 #   Workflow name:     publish.yml
 #   Environment name:  (leave blank)
 
-name: Publish to PyPI
+name: Publish mailveri-mcp to PyPI
 
 on:
   release:
     types: [published]
-  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: pypi-publish
+  cancel-in-progress: false
 
 jobs:
   build:
-    name: Build and verify distribution archives
+    name: Build, Verify, and Test Distributions
     runs-on: ubuntu-latest
+    if: github.repository == 'mailveri/mailveri-mcp' && github.event_name == 'release' && !github.event.release.prerelease
+    permissions:
+      contents: read
+
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: "3.12"
+          python-version: '3.12'
 
-      - name: Verify release tag matches pyproject.toml version
-        if: github.event_name == 'release'
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+      - name: Verify release tag, manifests, and ownership marker
+        shell: bash
         run: |
-          python - <<'PY'
-          import os, pathlib, sys, tomllib
-          raw_tag = os.environ["RELEASE_TAG"]
-          tag_version = raw_tag[1:] if raw_tag.startswith("v") else raw_tag
-          pkg_version = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-          if tag_version != pkg_version:
-              sys.exit(f"Release tag {raw_tag!r} does not match pyproject.toml version {pkg_version!r}")
-          print(f"Verified release tag {raw_tag} matches package version {pkg_version}")
+          set -euo pipefail
+          pkg_version="$(python - <<'PY'
+          import json
+          import pathlib
+          import sys
+          import tomllib
+
+          pyproject = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
+          project = pyproject["project"]
+          version = str(project["version"]).strip()
+          repo_url = str((project.get("urls") or {}).get("Repository", "")).strip()
+          if repo_url != "https://github.com/mailveri/mailveri-mcp":
+              sys.exit(f"Unexpected project.urls.Repository in pyproject.toml: {repo_url!r}")
+
+          sys.path.insert(0, str(pathlib.Path.cwd()))
+          import mailveri_mcp
+
+          if mailveri_mcp.__version__ != version:
+              sys.exit(f"__version__ mismatch: {mailveri_mcp.__version__!r} != {version!r}")
+
+          srv = json.loads(pathlib.Path("server.json").read_text(encoding="utf-8"))
+          if srv.get("version") != version:
+              sys.exit(f"server.json version mismatch: {srv.get('version')!r} != {version!r}")
+          pypi_pkgs = [p for p in srv.get("packages", []) if p.get("registryType") == "pypi"]
+          if not pypi_pkgs or any(p.get("version") != version for p in pypi_pkgs):
+              sys.exit(f"server.json PyPI package version mismatch against {version!r}")
+
+          marker = f"<!-- mcp-name: {srv['name']} -->"
+          readme_lines = [line.strip() for line in pathlib.Path("README.md").read_text(encoding="utf-8").splitlines()]
+          if marker not in readme_lines:
+              sys.exit(f"README.md missing ownership marker: {marker}")
+
+          print(version)
           PY
+          )"
+          if [[ "${GITHUB_REF}" != "refs/tags/v${pkg_version}" ]]; then
+            echo "Release ref ${GITHUB_REF} does not match refs/tags/v${pkg_version}" >&2
+            exit 1
+          fi
 
-      - name: Install package and build tooling
+      - name: Install hash-locked build and runtime tooling
         run: |
-          python -m pip install --upgrade pip build twine
-          python -m pip install .
+          python -m pip install --no-cache-dir --disable-pip-version-check --no-deps --require-hashes --only-binary=:all: -r requirements-build.lock
 
-      - name: Verify server-card.json matches runtime server metadata
+      - name: Run unit tests and verify server-card.json parity
         run: |
-          python - <<'PY'
-          import asyncio, json, pathlib, sys
+          PYTHONPATH=. python -m unittest discover -s tests -v
+          PYTHONPATH=. python - <<'PY'
+          import asyncio
+          import json
+          import pathlib
+          import sys
           from mailveri_mcp.server import create_server, generate_server_card
+
           expected = asyncio.run(generate_server_card(create_server(hosted=True)))
           actual = json.loads(pathlib.Path("server-card.json").read_text(encoding="utf-8"))
           if actual != expected:
               sys.exit("server-card.json is out of sync with generate_server_card()")
-          print("Verified server-card.json matches runtime metadata")
           PY
 
-      - name: Build sdist and wheel
+      - name: Stage clean source tree, build distributions, and run strict checks
+        shell: bash
         run: |
-          rm -rf dist build *.egg-info tests
-          python -m build
-          twine check dist/*
+          set -euo pipefail
+          rm -rf dist build *.egg-info /tmp/pkg /tmp/wheel_smoke
+          mkdir -p /tmp/pkg/mailveri_mcp dist
+          cp LICENSE README.md pyproject.toml /tmp/pkg/
+          cp mailveri_mcp/__init__.py mailveri_mcp/client.py mailveri_mcp/server.py /tmp/pkg/mailveri_mcp/
+          python -m build --no-isolation --sdist --wheel --outdir dist /tmp/pkg
+          python - <<'PY'
+          import pathlib
+          import sys
+          import tarfile
+          import zipfile
 
-      - name: Upload built distributions
-        uses: actions/upload-artifact@v4
+          forbidden = {"tests", "plugins", ".github"}
+          sdists = list(pathlib.Path("dist").glob("*.tar.gz"))
+          wheels = list(pathlib.Path("dist").glob("*.whl"))
+          assert len(sdists) == 1 and len(wheels) == 1, (sdists, wheels)
+
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              for member in tf.getmembers():
+                  parts = pathlib.PurePosixPath(member.name).parts
+                  if forbidden.intersection(parts):
+                      sys.exit(f"Forbidden path segment in sdist: {member.name}")
+
+          with zipfile.ZipFile(wheels[0], "r") as zf:
+              for name in zf.namelist():
+                  parts = pathlib.PurePosixPath(name).parts
+                  if forbidden.intersection(parts):
+                      sys.exit(f"Forbidden path segment in wheel: {name}")
+          PY
+          python -m twine check --strict dist/*.whl dist/*.tar.gz
+          mkdir -p /tmp/wheel_smoke
+          python -c "import pathlib, zipfile; zipfile.ZipFile(sorted(pathlib.Path('dist').glob('*.whl'))[0]).extractall('/tmp/wheel_smoke')"
+          PYTHONPATH=/tmp/wheel_smoke python -m mailveri_mcp.server --help >/dev/null
+          PYTHONPATH=/tmp/wheel_smoke python -c "import mailveri_mcp; assert mailveri_mcp.__version__"
+
+      - name: Upload verified distributions
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: python-package-distributions
           path: dist/
@@ -78,14 +149,18 @@ jobs:
     name: Publish to PyPI (OIDC)
     needs: build
     runs-on: ubuntu-latest
+    if: github.repository == 'mailveri/mailveri-mcp' && github.event_name == 'release' && !github.event.release.prerelease
     permissions:
       id-token: write
+
     steps:
-      - name: Download built distributions
-        uses: actions/download-artifact@v4
+      - name: Download verified distributions
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: python-package-distributions
           path: dist/
 
-      - name: Publish distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+      - name: Publish distributions to PyPI via OIDC
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/

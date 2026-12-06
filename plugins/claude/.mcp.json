@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "mailveri": {
+      "type": "http",
+      "url": "https://mcp.mailveri.com/mcp",
+      "headers": {
+        "X-API-Key": "${user_config.api_key}"
+      }
+    }
+  }
+}

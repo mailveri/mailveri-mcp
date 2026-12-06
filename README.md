@@ -1,7 +1,10 @@
 # MailVeri MCP Server 🚀
 
+<!-- mcp-name: com.mailveri/mailveri-mcp -->
+
 [![PyPI](https://img.shields.io/pypi/v/mailveri-mcp?style=flat-square&color=006dad)](https://pypi.org/project/mailveri-mcp/)
-[![Documentation](https://img.shields.io/badge/Docs-mailveri.com%2Fdocs%2Fmcp-purple?style=flat-square)](https://mailveri.com/docs/mcp/)
+[![MCP Registry](https://img.shields.io/badge/MCP_Registry-com.mailveri%2Fmailveri--mcp-0f172a?style=flat-square)](https://registry.modelcontextprotocol.io/)
+[![Documentation](https://img.shields.io/badge/Docs-mailveri.com%2Fdocs%2Fmcp-purple?style=flat-square)](https://mailveri.com/docs/mcp)
 [![Website](https://img.shields.io/badge/Website-mailveri.com-blue?style=flat-square)](https://mailveri.com)
 [![Smithery](https://img.shields.io/badge/Smithery-mailveri%2Fmailveri--mcp-brightgreen?style=flat-square)](https://registry.smithery.ai/servers/mailveri/mailveri-mcp)
 [![Glama](https://img.shields.io/badge/Glama-Listed-orange?style=flat-square)](https://glama.ai/mcp/servers/mailveri/mailveri-mcp)
@@ -9,10 +12,10 @@
 
 Official [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for [MailVeri](https://mailveri.com) — Fast, accurate, and privacy-friendly email deliverability verification for AI agents and coding assistants.
 
-> 📖 **Interactive Documentation**: For advanced client configurations, tool parameters, and error codes, visit our official [MailVeri MCP Documentation](https://mailveri.com/docs/mcp/).  
+> 📖 **Interactive Documentation**: For advanced client configurations, tool parameters, and error codes, visit our official [MailVeri MCP Documentation](https://mailveri.com/docs/mcp).  
 > 🧠 **Agent Skill (`SKILL.md`)**: Includes [`SKILL.md`](SKILL.md) with pre-send deliverability routing rules (`VALID`, `ROLE_ACCOUNT` for SMBs, `CATCH_ALL`, zero-cost `UNKNOWN`) for Claude Code, Cursor, Hark, OpenClaw, and AgentMail (`agentmail.to`) pipelines.  
 > 📰 **Step-by-step Tutorial**: Read our comprehensive guide on [How to Verify Emails Directly in Claude, Cursor & Windsurf](https://mailveri.com/blog/mailveri-mcp-email-verification-ai-agents).  
-> ⚡ **Official Registries**: Published on [PyPI (`mailveri-mcp`)](https://pypi.org/project/mailveri-mcp/), listed on [Glama.ai](https://glama.ai/mcp/servers/mailveri/mailveri-mcp), and indexed in the [Smithery Registry (`mailveri/mailveri-mcp`)](https://registry.smithery.ai/servers/mailveri/mailveri-mcp).
+> ⚡ **Official Registries**: Published on the [Official MCP Registry (`com.mailveri/mailveri-mcp`)](https://registry.modelcontextprotocol.io/) and [PyPI (`mailveri-mcp`)](https://pypi.org/project/mailveri-mcp/), listed on [Glama.ai](https://glama.ai/mcp/servers/mailveri/mailveri-mcp), and indexed in the [Smithery Directory (`mailveri/mailveri-mcp`)](https://registry.smithery.ai/servers/mailveri/mailveri-mcp).
 
 This server enables AI assistants (**Claude Desktop**, **Claude Code**, **Cursor**, **Windsurf**, **Codex**, **Antigravity**, **OpenCode**, **Pi**, **Oh My Pi**, etc.) to verify email deliverability, check mailbox existence, check credit balances, and manage bulk verification batches directly from chat.
 
@@ -24,22 +27,14 @@ This server enables AI assistants (**Claude Desktop**, **Claude Code**, **Cursor
 | :--- | :--- | :--- |
 | `mailveri_verify_email` | `readOnly: false`, `destructive: false` | Verifies a single email address (returns `VALID`, `INVALID`, `DISPOSABLE`, `ROLE_ACCOUNT`, `CATCH_ALL`, `FULL_INBOX`, `UNKNOWN`, plus `credits_used`, `quality_score`, `is_forwarding`, and `balance`). |
 | `mailveri_get_balance` | `readOnly: true`, `idempotent: true` | Retrieves remaining verification credits (plus `daily_limit`, `daily_remaining`, `daily_used` on daily-quota plans). |
-| `mailveri_verify_batch` | `readOnly: false`, `destructive: false` | Queues a list of emails (minimum 2) for background distributed verification. |
-| `mailveri_get_batch_status` | `readOnly: true`, `idempotent: true` | Checks progress percentage, status (`QUEUED`, `PROCESSING`, `DONE`, `CANCELED`, `MERGED`), and download links for a batch job. |
+| `mailveri_verify_batch` | `readOnly: false`, `destructive: false` | Queues a list of emails (minimum 2, up to 100,000) for background distributed verification. |
+| `mailveri_get_batch_status` | `readOnly: true`, `idempotent: true` | Checks progress percentage, status (`QUEUED`, `PROCESSING`, `CANCELING`, `CANCELED`, `DONE`, `MERGED`), and download links for a batch job. |
 | `mailveri_download_batch_result` | `readOnly: true`, `idempotent: true` | Gets the download link for completed batch results (full ZIP archive or filtered CSV; CSV `status` defaults to `VALID,ROLE_ACCOUNT` when omitted). |
 | `mailveri_delete_batch` | `destructive: true`, `idempotent: true` | Deletes a finished or canceled verification batch. |
 
 ---
 
 ## Quick Start
-
-### 1-Click Install via Smithery
-Add to your MCP client in one command:
-```bash
-npx -y smithery mcp add mailveri/mailveri-mcp
-```
-
----
 
 ### 1. Get Your MailVeri API Key
 Sign up or log in to the [MailVeri Dashboard](https://app.mailveri.com) and copy your API Key from **Dashboard → API Keys**:
@@ -254,7 +249,7 @@ mailveri-mcp --transport streamable-http --host 127.0.0.1 --port 8000
 
 ## Rate Limits
 
-- **Single email verification**: 10 requests per second (up to 5 checks at a time)
+- **Single email verification**: 10–50 requests per second (up to 5–40 concurrent checks, depending on account tier). The hosted endpoint (`mcp.mailveri.com`) allows up to 10 requests per second and 5 simultaneous requests per client; run the server locally (`uvx mailveri-mcp`) to use your full account limits.
 - **Batch verification**: No per-request limit (emails are queued server-side)
 
 ---
@@ -290,7 +285,7 @@ python -m mailveri_mcp.server
 
 Once connected, you can ask Claude or Cursor:
 
-- *"Check if alex@gmail.com and support@stripe.com are valid and deliverable."*
+- *"Check if user@example.com and support@stripe.com are valid and deliverable."*
 - *"How many email verification credits do I have left in MailVeri?"*
 - *"Verify this list of 20 lead emails and let me know the batch status."*
 - *"Get the result download link for my verification batch."*
