@@ -193,6 +193,34 @@ Add to your tool's MCP configuration (`opencode.json`, `~/.pi/config.json`, `~/.
 
 ---
 
+### 8. Configuration for Kiro
+
+[![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=mailveri&config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22mailveri-mcp%22%5D%2C%22env%22%3A%7B%22MAILVERI_API_KEY%22%3A%22YOUR_MAILVERI_API_KEY%22%7D%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%7D)
+
+After installing, replace `YOUR_MAILVERI_API_KEY` in `.kiro/settings/mcp.json` with your API key from the [MailVeri Dashboard](https://app.mailveri.com/api-keys/).
+
+Or add to `.kiro/settings/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "mailveri": {
+      "command": "uvx",
+      "args": [
+        "mailveri-mcp"
+      ],
+      "env": {
+        "MAILVERI_API_KEY": "YOUR_MAILVERI_API_KEY"
+      },
+      "disabled": false,
+      "autoApprove": []
+    }
+  }
+}
+```
+
+---
+
 ## Environment Variables
 
 | Variable | Required | Default | Description |
@@ -290,6 +318,13 @@ Once connected, you can ask Claude or Cursor:
 - *"Verify this list of 20 lead emails and let me know the batch status."*
 - *"Get the result download link for my verification batch."*
 - *"Give me a CSV download link for only the valid, deliverable emails from batch 'bX9K3LwZqP2YtR8vN4mQ'."*
+
+---
+
+## Support & Privacy
+
+- **Privacy Policy**: [https://mailveri.com/privacy](https://mailveri.com/privacy)
+- **Support**: Email `support@mailveri.com` or visit [MailVeri MCP Documentation](https://mailveri.com/docs/mcp)
 
 ---
 
