@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mailveri-mcp"
-version = "2.1.0"
+version = "2.1.1"
 description = "Official Model Context Protocol (MCP) server for MailVeri email verification service"
 readme = "README.md"
 requires-python = ">=3.10"

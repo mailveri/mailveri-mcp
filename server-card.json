@@ -5,7 +5,7 @@
   "serverInfo": {
     "name": "mailveri",
     "title": "MailVeri Email Verification",
-    "version": "2.1.0"
+    "version": "2.1.1"
   },
   "description": "MailVeri Email Verification MCP Server. Real-time deliverability checks, credit balance queries, and bulk email verification.",
   "iconUrl": "https://mailveri.com/images/logo.png",

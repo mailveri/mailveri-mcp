@@ -453,7 +453,7 @@ class TestMCPServer(unittest.IsolatedAsyncioTestCase):
             version = ver_match.group(1) if ver_match else ""
             deps = re.findall(r'"([^"]+)"', dep_block.group(1)) if dep_block else []
 
-        self.assertEqual(mailveri_mcp.__version__, "2.1.0")
+        self.assertEqual(mailveri_mcp.__version__, "2.1.1")
         self.assertEqual(version, mailveri_mcp.__version__)
         self.assertIn("mcp>=1.30.0,<2.0", deps)
         self.assertIn("anyio>=4.14.2", deps)
@@ -1041,9 +1041,9 @@ class TestMCPServerMultiTenantSSE(unittest.TestCase):
 
     def test_health_and_root_report_v2_version(self):
         health = self.client.get("/health/").json()
-        self.assertEqual(health, {"service": "mailveri-mcp", "status": "ok", "version": "2.1.0"})
+        self.assertEqual(health, {"service": "mailveri-mcp", "status": "ok", "version": "2.1.1"})
         root = self.client.get("/").json()
-        self.assertEqual(root["version"], "2.1.0")
+        self.assertEqual(root["version"], "2.1.1")
         self.assertEqual(root["transport"], "streamable-http")
         self.assertEqual(root["mcp_endpoint"], "/mcp")
         self.assertEqual(root["sse_endpoint"], "/sse")
@@ -1053,7 +1053,7 @@ class TestMCPServerMultiTenantSSE(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data["serverInfo"]["name"], "mailveri")
-        self.assertEqual(data["serverInfo"]["version"], "2.1.0")
+        self.assertEqual(data["serverInfo"]["version"], "2.1.1")
         self.assertEqual(data["iconUrl"], "https://mailveri.com/images/logo.png")
         self.assertEqual(data["documentationUrl"], "https://mailveri.com/docs/mcp")
         self.assertEqual(data["transport"]["type"], "streamable-http")
@@ -1145,7 +1145,7 @@ class TestTenantClientCache(unittest.IsolatedAsyncioTestCase):
 class TestToolAnnotations(unittest.IsolatedAsyncioTestCase):
     async def test_all_six_tools_declare_accurate_annotations_and_v2_version(self):
         server = create_server(api_key="mock_key")
-        self.assertEqual(server._mcp_server.version, "2.1.0")
+        self.assertEqual(server._mcp_server.version, "2.1.1")
         tools = {t.name: t for t in await server.list_tools()}
 
         expected = {
@@ -1304,7 +1304,7 @@ class TestStreamableHTTPTransport(unittest.TestCase):
             self.assertEqual(init_resp.status_code, 200)
             init_body = self._parse_mcp_response(init_resp)
             self.assertEqual(init_body["result"]["serverInfo"]["name"], "mailveri")
-            self.assertEqual(init_body["result"]["serverInfo"]["version"], "2.1.0")
+            self.assertEqual(init_body["result"]["serverInfo"]["version"], "2.1.1")
 
             list_resp = client.post(
                 "/mcp",
@@ -1548,7 +1548,7 @@ class TestStreamableHTTPTransport(unittest.TestCase):
             json=self._INIT_PAYLOAD,
         )
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json()["result"]["serverInfo"]["version"], "2.1.0")
+        self.assertEqual(resp.json()["result"]["serverInfo"]["version"], "2.1.1")
 
     def test_mcp_stateless_get_returns_405_without_hanging(self):
         """Stateless /mcp rejects GET with HTTP 405 (Allow: POST) per MCP 2025-11-25 instead of opening

@@ -4,5 +4,5 @@ Enables AI assistants (Claude, Cursor, Antigravity, etc.) to verify email addres
 check balances, and manage verification batches using MailVeri.
 """
 
-__version__ = "2.1.0"
+__version__ = "2.1.1"
 __all__ = ["__version__"]

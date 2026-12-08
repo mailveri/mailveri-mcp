@@ -3,7 +3,7 @@
   "name": "com.mailveri/mailveri-mcp",
   "title": "MailVeri Email Verification",
   "description": "Real-time & bulk email verification with catch-all, disposable, and zero-cost UNKNOWN detection.",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "websiteUrl": "https://mailveri.com/docs/mcp",
   "repository": {
     "url": "https://github.com/mailveri/mailveri-mcp",
@@ -55,7 +55,7 @@
     {
       "registryType": "pypi",
       "identifier": "mailveri-mcp",
-      "version": "2.1.0",
+      "version": "2.1.1",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

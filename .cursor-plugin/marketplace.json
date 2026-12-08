@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "Official MailVeri plugin for Cursor: real-time and bulk email deliverability verification via MailVeri MCP.",
-    "version": "2.1.0"
+    "version": "2.1.1"
   },
   "plugins": [
     {
