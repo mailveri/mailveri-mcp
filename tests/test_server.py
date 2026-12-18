@@ -28,6 +28,17 @@ def _mock_response(status_code, json_data=None, text="", request_method="GET", r
     return httpx.Response(**kwargs)
 
 
+def _mock_result_response(status_code, **kwargs):
+    """Patch the HTTP transport so every request gets a fresh response with this content."""
+    async def send(request):
+        return httpx.Response(status_code, request=request, **kwargs)
+    return patch("httpx.AsyncHTTPTransport.handle_async_request", side_effect=send)
+
+
+def _mock_result_csv(text):
+    return _mock_result_response(200, content=("\ufeff" + text).encode(), headers={"content-type": "text/csv; charset=utf-8"})
+
+
 # ---------------------------------------------------------------------------
 # Client tests
 # ---------------------------------------------------------------------------
@@ -282,16 +293,27 @@ class TestMailVeriClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["id"], "test_uuid")
         self.assertIn("deleted successfully", res["message"])
 
-    async def test_download_batch_result_returns_url(self):
-        res = await self.client.download_batch_result("test_uuid")
-        self.assertEqual(res["id"], "test_uuid")
-        self.assertEqual(res["job_id"], "test_uuid")
-        self.assertEqual(res["format"], "zip")
+    async def test_download_batch_result_returns_rows_of_every_status_and_zip_link(self):
+        with _mock_result_csv("Email,Status\r\na@x.com,VALID\r\nb@y.com,INVALID\r\n") as send:
+            res = await self.client.download_batch_result("test_uuid")
+        self.assertEqual((res["id"], res["job_id"], res["format"]), ("test_uuid", "test_uuid", "zip"))
+        self.assertEqual(res["csv"], "Email,Status\na@x.com,VALID\nb@y.com,INVALID")
+        self.assertEqual((res["total_rows"], res["returned_rows"], res["next_offset"]), (2, 2, None))
         self.assertIn("/v1/download-zip/?id=test_uuid", res["download_url"])
+        request = send.call_args.args[0]
+        self.assertEqual(request.headers["authorization"], "Bearer test_secret_token")
+        self.assertEqual(request.url.path, "/v1/download-result/")
+        self.assertEqual(request.url.params["columns"], "compact")
+        self.assertEqual(
+            request.url.params["status"], "VALID,ROLE_ACCOUNT,CATCH_ALL,FULL_INBOX,INVALID,DISPOSABLE,UNKNOWN"
+        )
 
     async def test_download_batch_result_csv_format(self):
-        res = await self.client.download_batch_result("test_uuid", format="csv")
+        with _mock_result_csv("Email,Status\r\n") as send:
+            res = await self.client.download_batch_result("test_uuid", format="csv")
         self.assertEqual(res["format"], "csv")
+        self.assertEqual((res["total_rows"], res["next_offset"]), (0, None))
+        self.assertEqual(send.call_args.args[0].url.params["status"], "VALID,ROLE_ACCOUNT")
         self.assertIn("CSV (VALID,ROLE_ACCOUNT)", res["message"])
         self.assertIn("/v1/download-result/?", res["download_url"])
         self.assertIn("format=csv", res["download_url"])
@@ -299,16 +321,87 @@ class TestMailVeriClient(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Defaults to 'VALID,ROLE_ACCOUNT' when omitted on CSV export", MailVeriClient.download_batch_result.__doc__ or "")
 
     async def test_download_batch_result_custom_csv_status_and_columns(self):
-        res = await self.client.download_batch_result(
-            "test_uuid",
-            status="VALID,ROLE_ACCOUNT",
-            columns="email",
-        )
+        with _mock_result_csv("Email\r\na@x.com\r\n"):
+            res = await self.client.download_batch_result(
+                "test_uuid",
+                status="VALID,ROLE_ACCOUNT",
+                columns="email",
+            )
         self.assertEqual(res["format"], "csv")
+        self.assertEqual((res["csv"], res["total_rows"]), ("Email\na@x.com", 1))
         self.assertIn("/v1/download-result/?", res["download_url"])
         self.assertIn("format=csv", res["download_url"])
         self.assertIn("status=VALID%2CROLE_ACCOUNT", res["download_url"])
         self.assertIn("columns=email", res["download_url"])
+
+    async def test_download_batch_result_pages_cover_every_row_once(self):
+        emails = [f"u{i}@x.com,VALID" for i in range(5)]
+        seen, offset = [], 0
+        with _mock_result_csv("Email,Status\r\n" + "".join(f"{e}\r\n" for e in emails)):
+            while offset is not None:
+                res = await self.client.download_batch_result("u", offset=offset, limit=2)
+                header, *rows = res["csv"].split("\n")
+                self.assertEqual((header, res["total_rows"]), ("Email,Status", 5))
+                seen += rows
+                offset = res["next_offset"]
+            past_end = await self.client.download_batch_result("u", offset=99)
+        self.assertEqual(seen, emails)
+        self.assertEqual((past_end["returned_rows"], past_end["next_offset"]), (0, None))
+
+    async def test_download_batch_result_limit_is_clamped(self):
+        with _mock_result_csv("Email,Status\r\n" + "a@x.com,VALID\r\n" * 1500):
+            self.assertEqual((await self.client.download_batch_result("u"))["returned_rows"], 1000)
+            self.assertEqual((await self.client.download_batch_result("u", limit=99999))["returned_rows"], 1000)
+            self.assertEqual((await self.client.download_batch_result("u", limit=0, offset=-5))["returned_rows"], 1)
+
+    async def test_download_batch_result_rejects_unknown_status_before_any_request(self):
+        with _mock_result_csv("Email\r\ngood@x.com\r\n") as send:
+            for status in ("CATCHALL", "VALID,UNDELIVERABLE", "INVALID;DISPOSABLE", " , "):
+                with self.subTest(status=status), self.assertRaises(ValueError) as ctx:
+                    await self.client.download_batch_result("u", status=status, columns="email")
+                self.assertIn("CATCH_ALL", str(ctx.exception))
+            send.assert_not_called()
+            res = await self.client.download_batch_result("u", status=" invalid , catch_all ")
+        self.assertEqual(res["statuses"], "INVALID,CATCH_ALL")
+        self.assertEqual(send.call_args.args[0].url.params["status"], "INVALID,CATCH_ALL")
+        self.assertIn("status=INVALID%2CCATCH_ALL", res["download_url"])
+
+    async def test_download_batch_result_rate_limited_gives_links(self):
+        for kwargs in ({"json": {"error": 429, "message": "Too many repeated downloads of this list."}}, {"text": "busy"}):
+            with self.subTest(kwargs=kwargs), _mock_result_response(429, **kwargs):
+                with self.assertRaises(MailVeriError) as ctx:
+                    await self.client.download_batch_result("u", offset=30000)
+            message = str(ctx.exception)
+            self.assertIn("Too many", message)
+            self.assertIn("/v1/download-zip/?id=u", message)
+            self.assertIn("https://app.mailveri.com/mail-lists/", message)
+            self.assertIn("Do not re-verify", message)
+
+    async def test_download_batch_result_original_file_without_header_keeps_first_row(self):
+        with _mock_result_csv("a@x.com,Ann,VALID\r\nb@x.com,Bob,VALID\r\n"):
+            res = await self.client.download_batch_result("u", status="VALID", columns="original", offset=1)
+        self.assertEqual((res["total_rows"], res["csv"]), (2, "b@x.com,Bob,VALID"))
+
+    async def test_download_batch_result_too_large_returns_link_only(self):
+        with patch("mailveri_mcp.client.RESULT_MAX_BYTES", 10), _mock_result_csv("Email,Status\r\na@x.com,VALID\r\n"):
+            res = await self.client.download_batch_result("u")
+        self.assertNotIn("csv", res)
+        self.assertIn("too large", res["message"])
+        self.assertIn("https://app.mailveri.com/mail-lists/", res["message"])
+
+    async def test_download_batch_result_reports_api_errors(self):
+        not_ready = "Result file is not ready while list is PROCESSING"
+        for status_code, kwargs, exc, text in (
+            (404, {"json": {"error": 404, "message": not_ready}}, MailVeriError, not_ready),
+            (429, {"json": {"error": 429, "message": "Too many download requests."}}, MailVeriError, "Too many"),
+            (403, {"json": {"error": 403, "message": "x"}}, AuthenticationError, "Invalid or unauthorized"),
+            (502, {"text": "<html>internal-host</html>"}, MailVeriError, "temporarily unavailable"),
+        ):
+            with self.subTest(status_code=status_code), _mock_result_response(status_code, **kwargs):
+                with self.assertRaises(exc) as ctx:
+                    await self.client.download_batch_result("u")
+                self.assertIn(text, str(ctx.exception))
+                self.assertNotIn("internal-host", str(ctx.exception))
 
     # -- HTTP 401 / 403 (auth errors) ---------------------------------------
 
@@ -453,7 +546,7 @@ class TestMCPServer(unittest.IsolatedAsyncioTestCase):
             version = ver_match.group(1) if ver_match else ""
             deps = re.findall(r'"([^"]+)"', dep_block.group(1)) if dep_block else []
 
-        self.assertEqual(mailveri_mcp.__version__, "2.1.1")
+        self.assertEqual(mailveri_mcp.__version__, "2.2.0")
         self.assertEqual(version, mailveri_mcp.__version__)
         self.assertIn("mcp>=1.30.0,<2.0", deps)
         self.assertIn("anyio>=4.14.2", deps)
@@ -543,11 +636,14 @@ class TestMCPServer(unittest.IsolatedAsyncioTestCase):
     async def test_server_download_batch_result_tool(self):
         """Call mailveri_download_batch_result through the MCP server interface."""
         server = create_server(api_key="mock_key")
-        result = await server.call_tool(
-            "mailveri_download_batch_result",
-            {"job_id": "test_batch_123", "format": "csv", "status": "VALID", "columns": "email"},
-        )
+        with _mock_result_csv("Email\r\na@x.com\r\nb@x.com\r\n"):
+            result = await server.call_tool(
+                "mailveri_download_batch_result",
+                {"job_id": "test_batch_123", "format": "csv", "status": "VALID", "columns": "email", "limit": 1},
+            )
         text = _get_tool_text(result)
+        self.assertIn("a@x.com", text)
+        self.assertNotIn("b@x.com", text)
         self.assertIn("/v1/download-result/?", text)
         self.assertIn("format=csv", text)
         self.assertIn("status=VALID", text)
@@ -677,7 +773,9 @@ class TestEdgeCases(unittest.IsolatedAsyncioTestCase):
 
     async def test_download_url_encodes_special_chars_in_job_id(self):
         """Special characters in job_id must be URL-encoded."""
-        res = await self.client.download_batch_result("abc&malicious=1")
+        with _mock_result_csv("Email,Status\r\n") as send:
+            res = await self.client.download_batch_result("abc&malicious=1")
+        self.assertEqual(send.call_args.args[0].url.params["id"], "abc&malicious=1")
         self.assertIn("id=abc%26malicious%3D1", res["download_url"])
         self.assertNotIn("&malicious=1", res["download_url"])
 
@@ -1041,9 +1139,9 @@ class TestMCPServerMultiTenantSSE(unittest.TestCase):
 
     def test_health_and_root_report_v2_version(self):
         health = self.client.get("/health/").json()
-        self.assertEqual(health, {"service": "mailveri-mcp", "status": "ok", "version": "2.1.1"})
+        self.assertEqual(health, {"service": "mailveri-mcp", "status": "ok", "version": "2.2.0"})
         root = self.client.get("/").json()
-        self.assertEqual(root["version"], "2.1.1")
+        self.assertEqual(root["version"], "2.2.0")
         self.assertEqual(root["transport"], "streamable-http")
         self.assertEqual(root["mcp_endpoint"], "/mcp")
         self.assertEqual(root["sse_endpoint"], "/sse")
@@ -1053,7 +1151,7 @@ class TestMCPServerMultiTenantSSE(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data["serverInfo"]["name"], "mailveri")
-        self.assertEqual(data["serverInfo"]["version"], "2.1.1")
+        self.assertEqual(data["serverInfo"]["version"], "2.2.0")
         self.assertEqual(data["iconUrl"], "https://mailveri.com/images/logo.png")
         self.assertEqual(data["documentationUrl"], "https://mailveri.com/docs/mcp")
         self.assertEqual(data["transport"]["type"], "streamable-http")
@@ -1145,7 +1243,7 @@ class TestTenantClientCache(unittest.IsolatedAsyncioTestCase):
 class TestToolAnnotations(unittest.IsolatedAsyncioTestCase):
     async def test_all_six_tools_declare_accurate_annotations_and_v2_version(self):
         server = create_server(api_key="mock_key")
-        self.assertEqual(server._mcp_server.version, "2.1.1")
+        self.assertEqual(server._mcp_server.version, "2.2.0")
         tools = {t.name: t for t in await server.list_tools()}
 
         expected = {
@@ -1164,7 +1262,7 @@ class TestToolAnnotations(unittest.IsolatedAsyncioTestCase):
                 "openWorldHint": True,
             },
             "mailveri_download_batch_result": {
-                "title": "Get Batch Result Download URL",
+                "title": "Get Batch Results",
                 "readOnlyHint": True,
                 "destructiveHint": False,
                 "idempotentHint": True,
@@ -1304,7 +1402,7 @@ class TestStreamableHTTPTransport(unittest.TestCase):
             self.assertEqual(init_resp.status_code, 200)
             init_body = self._parse_mcp_response(init_resp)
             self.assertEqual(init_body["result"]["serverInfo"]["name"], "mailveri")
-            self.assertEqual(init_body["result"]["serverInfo"]["version"], "2.1.1")
+            self.assertEqual(init_body["result"]["serverInfo"]["version"], "2.2.0")
 
             list_resp = client.post(
                 "/mcp",
@@ -1548,7 +1646,7 @@ class TestStreamableHTTPTransport(unittest.TestCase):
             json=self._INIT_PAYLOAD,
         )
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json()["result"]["serverInfo"]["version"], "2.1.1")
+        self.assertEqual(resp.json()["result"]["serverInfo"]["version"], "2.2.0")
 
     def test_mcp_stateless_get_returns_405_without_hanging(self):
         """Stateless /mcp rejects GET with HTTP 405 (Allow: POST) per MCP 2025-11-25 instead of opening

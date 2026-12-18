@@ -5,7 +5,7 @@
   "serverInfo": {
     "name": "mailveri",
     "title": "MailVeri Email Verification",
-    "version": "2.1.1"
+    "version": "2.2.0"
   },
   "description": "MailVeri Email Verification MCP Server. Real-time deliverability checks, credit balance queries, and bulk email verification.",
   "iconUrl": "https://mailveri.com/images/logo.png",
@@ -94,7 +94,7 @@
     },
     {
       "name": "mailveri_download_batch_result",
-      "description": "Get download URL for completed batch verification results.\n\n        Supports downloading the full ZIP archive or custom filtered CSV files.\n\n        Args:\n            job_id: The completed batch ID (required).\n            format: Result file format ('zip' or 'csv'). Default: 'zip'.\n            status: Optional comma-separated deliverability statuses for CSV export\n                    (e.g. 'VALID,ROLE_ACCOUNT', 'VALID', 'INVALID', 'DISPOSABLE').\n                    Defaults to 'VALID,ROLE_ACCOUNT' when omitted on CSV export\n                    (use format='zip' or pass desired statuses explicitly to include other rows).\n            columns: Optional column structure for CSV export:\n                     - 'original': Original file with MailVeri status column (default)\n                     - 'compact': Email and Status columns\n                     - 'email': Email address only\n        ",
+      "description": "Read the results of a completed batch: each email with its status, directly in 'csv'.\n\n        Returns up to 'limit' rows plus 'total_rows'; when 'next_offset' is not null, call again with\n        offset=next_offset for more. About 30,000 rows per list can be read per hour (30 calls); for longer\n        lists, filter by 'status' or give the user the file download instead.\n        With format, status and columns all omitted, rows of every status are returned.\n        Never re-verify the emails one by one to see batch results.\n\n        'download_url' is the full ZIP archive or filtered CSV file. It only opens with an API key header;\n        users who signed in with OAuth can download the file from https://app.mailveri.com/mail-lists/.\n\n        Args:\n            job_id: The completed batch ID (required).\n            format: Result file format ('zip' or 'csv'). Default: 'zip'.\n            status: Optional comma-separated deliverability statuses for CSV export\n                    (e.g. 'VALID,ROLE_ACCOUNT', 'VALID', 'INVALID', 'DISPOSABLE').\n                    Defaults to 'VALID,ROLE_ACCOUNT' when omitted on CSV export\n                    (use format='zip' or pass desired statuses explicitly to include other rows).\n            columns: Optional column structure for CSV export:\n                     - 'original': Original file with MailVeri status column (default)\n                     - 'compact': Email and Status columns\n                     - 'email': Email address only\n                     Rows in 'csv' use 'compact' when omitted.\n            offset: Number of result rows to skip. Default: 0.\n            limit: Result rows to return, 1 to 1000. Default: 1000.\n        ",
       "inputSchema": {
         "properties": {
           "job_id": {
@@ -136,6 +136,16 @@
             ],
             "default": null,
             "title": "Columns"
+          },
+          "offset": {
+            "default": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "limit": {
+            "default": 1000,
+            "title": "Limit",
+            "type": "integer"
           }
         },
         "required": [
@@ -145,7 +155,7 @@
         "type": "object"
       },
       "annotations": {
-        "title": "Get Batch Result Download URL",
+        "title": "Get Batch Results",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
@@ -186,7 +196,7 @@
     },
     {
       "name": "mailveri_get_batch_status",
-      "description": "Check progress and status of an ongoing bulk email verification job.\n\n        Returns percent completion (0 - 100%), current status (QUEUED, PROCESSING, CANCELING, CANCELED, DONE, MERGED),\n        and a secure download link for results when complete.\n        ",
+      "description": "Check progress and status of an ongoing bulk email verification job.\n\n        Returns percent completion (0 - 100%), current status (QUEUED, PROCESSING, CANCELING, CANCELED, DONE, MERGED),\n        and a download link when complete. Read the results with mailveri_download_batch_result.\n        ",
       "inputSchema": {
         "properties": {
           "job_id": {

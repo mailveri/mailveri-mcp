@@ -32,7 +32,7 @@ If you prefer running the official MCP package locally with full account rate li
 - `mailveri_get_balance` — Read-only credit balance and daily quota check.
 - `mailveri_verify_batch` — Asynchronous bulk list verification (`2` to `100,000` emails per job).
 - `mailveri_get_batch_status` — Progress and download links for a batch job.
-- `mailveri_download_batch_result` — Filtered CSV (`status` and `columns`) or full ZIP download link.
+- `mailveri_download_batch_result` — Batch results as CSV rows (`status` and `columns` filters), plus a full ZIP or CSV download link.
 - `mailveri_delete_batch` — Delete a completed or canceled batch job.
 
 ## Pricing

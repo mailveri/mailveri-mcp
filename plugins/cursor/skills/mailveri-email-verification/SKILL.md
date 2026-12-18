@@ -15,7 +15,7 @@ Pick the tool that matches list size and latency requirements:
 | :--- | :--- | :--- | :--- |
 | **Single check / pre-send gate (`1–49` emails)** | `mailveri_verify_email(email)` | `POST /v1/verify-mail/` | **10–50 requests/second**, up to **5–40 concurrent** in-flight checks depending on account tier (hosted `mcp.mailveri.com`: up to 10 req/s and 5 simultaneous requests per client; run `uvx mailveri-mcp` locally for full account limits) |
 | **Bulk list scrubbing (`2–100,000` emails in MCP; up to `1,000,000` via REST)** | `mailveri_verify_batch(emails, filename)` | `POST /v1/verify-mails/` | Asynchronous background job; poll with `mailveri_get_batch_status(job_id)` |
-| **Export filtered batch CSV** | `mailveri_download_batch_result(job_id, format="csv", status="VALID,ROLE_ACCOUNT", columns="email")` | `GET /v1/download-result/` | Filter by comma-separated `status` (`VALID`, `ROLE_ACCOUNT`, `CATCH_ALL`, `INVALID`, `DISPOSABLE`) and `columns` (`original`, `compact`, `email`) |
+| **Read batch results** | `mailveri_download_batch_result(job_id, format="csv", status="VALID,ROLE_ACCOUNT", columns="email")` | `GET /v1/download-result/` | Filter by comma-separated `status` (`VALID`, `ROLE_ACCOUNT`, `CATCH_ALL`, `INVALID`, `DISPOSABLE`) and `columns` (`original`, `compact`, `email`). Rows come back in `csv`; continue with `offset=next_offset` until it is null. About 30,000 rows per list can be read per hour; download longer lists as a file |
 | **Credit balance check** | `mailveri_get_balance()` | `GET /v1/get-balance/` | Unthrottled read-only check; returns `balance` (plus `daily_limit`, `daily_remaining`, `daily_used` when a daily quota is active) |
 | **Clean up finished batch** | `mailveri_delete_batch(job_id)` | `DELETE /v1/delete-list/` | Deletes `DONE`, `CANCELED`, or `MERGED` jobs (running `QUEUED`/`PROCESSING` jobs are rejected until finished or canceled in the dashboard) |
 
@@ -49,7 +49,7 @@ When an agent dispatches email through **AgentMail** (`agentmail.to`), Amazon SE
 2. **Batch campaign pre-flight (`mailveri_verify_batch`)**:
    - Submit the prospect list via `mailveri_verify_batch(emails=prospect_list, filename="campaign.csv")`.
    - Poll `mailveri_get_batch_status(job_id)` until `is_finished` is `true` (`status` in `("DONE", "CANCELED", "MERGED")`).
-   - Call `mailveri_download_batch_result(job_id=job_id, format="csv", status="VALID,ROLE_ACCOUNT", columns="email")` to fetch only verified deliverable recipients.
+   - Call `mailveri_download_batch_result(job_id=job_id, format="csv", status="VALID,ROLE_ACCOUNT", columns="email")` to read only verified deliverable recipients from `csv`. Never re-verify a finished batch one email at a time.
 
 ---
 

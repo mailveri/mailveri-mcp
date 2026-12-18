@@ -19,6 +19,12 @@ TOPUP_HINT = (
 )
 
 
+ALL_STATUSES = "VALID,ROLE_ACCOUNT,CATCH_ALL,FULL_INBOX,INVALID,DISPOSABLE,UNKNOWN"
+RESULT_ROWS_MAX = 1000  # also the default: every page uses one of the API's 30 downloads per list per hour
+RESULT_MAX_BYTES = 5 * 1024 * 1024  # about 150,000 "email,status" rows
+MAIL_LISTS_URL = "https://app.mailveri.com/mail-lists/"
+
+
 logger = logging.getLogger("mailveri_mcp.client")
 
 
@@ -41,6 +47,11 @@ class AuthenticationError(MailVeriError):
 
 class InsufficientCreditsError(MailVeriError):
     """Raised when the account runs out of credits."""
+    pass
+
+
+class RateLimitError(MailVeriError):
+    """Raised when the API refuses a result download because of its rate limits."""
     pass
 
 
@@ -79,10 +90,43 @@ class MailVeriClient:
             except (httpx.RequestError, httpx.TimeoutException) as e:
                 logger.warning("MailVeri API network error for %s: %s", url, e)
                 raise MailVeriError("Could not reach the MailVeri API. Please try again shortly.")
+        self._mark_authenticated(resp)
+        return resp
+
+    def _mark_authenticated(self, resp: httpx.Response) -> None:
         if self.on_authenticated is not None and resp.status_code not in (401, 403):
             hook, self.on_authenticated = self.on_authenticated, None
             hook(self)
-        return resp
+
+    async def _fetch_result_csv(self, params: Dict[str, str]) -> Optional[str]:
+        """Read a result CSV, or return None when it is larger than RESULT_MAX_BYTES."""
+        url = f"{self.base_url}/v1/download-result/"
+        async with httpx.AsyncClient(timeout=self.timeout) as http:
+            try:
+                async with http.stream("GET", url, headers=self._headers(), params=params) as resp:
+                    self._mark_authenticated(resp)
+                    is_csv = resp.status_code == 200 and "json" not in resp.headers.get("content-type", "")
+                    if is_csv:
+                        body = bytearray()
+                        async for chunk in resp.aiter_bytes():
+                            body += chunk
+                            if len(body) > RESULT_MAX_BYTES:
+                                return None
+                        return body.decode("utf-8-sig", errors="replace")
+                    await resp.aread()
+            except (httpx.RequestError, httpx.TimeoutException) as e:
+                logger.warning("MailVeri API network error for %s: %s", url, e)
+                raise MailVeriError("Could not reach the MailVeri API. Please try again shortly.")
+
+        if resp.status_code in (401, 403):
+            raise AuthenticationError("Invalid or unauthorized API key. Check your MAILVERI_API_KEY.")
+        try:
+            message = resp.json().get("message")
+        except Exception:
+            message = None if resp.status_code == 429 else _upstream_error(resp)
+        if resp.status_code == 429:
+            raise RateLimitError(message or "Too many download requests. Please retry shortly.")
+        raise MailVeriError(message or "Failed to read batch results")
 
     async def get_balance(self) -> Dict[str, Any]:
         """Check credit balance for the authenticated account."""
@@ -304,8 +348,10 @@ class MailVeriClient:
         format: Optional[str] = None,
         status: Optional[str] = None,
         columns: Optional[str] = None,
+        offset: int = 0,
+        limit: int = RESULT_ROWS_MAX,
     ) -> Dict[str, Any]:
-        """Get download URL for completed batch verification results.
+        """Read completed batch verification results, one page of CSV rows at a time.
 
         Args:
             job_id: The completed batch ID (required).
@@ -318,30 +364,79 @@ class MailVeriClient:
                      - 'original': Original file with MailVeri status column (default)
                      - 'compact': Email and Status columns
                      - 'email': Email address only
+                     Rows in 'csv' use 'compact' when omitted.
+            offset: Number of result rows to skip.
+            limit: Result rows to return in 'csv' (1 to 1000).
         """
         job_id = job_id.strip()
         if not job_id:
             raise ValueError("Missing job_id")
+        offset = max(0, offset)
+        limit = min(max(1, limit), RESULT_ROWS_MAX)
+        if status:
+            # The API silently replaces an unknown filter with VALID,ROLE_ACCOUNT, which would mislabel the rows
+            parts = [part.strip().upper() for part in status.split(",") if part.strip()]
+            unknown = [part for part in parts if part not in ALL_STATUSES.split(",")]
+            if unknown or not parts:
+                raise ValueError(
+                    f"Unknown status filter: {', '.join(unknown) or status!r}. "
+                    f"Use a comma-separated list of: {ALL_STATUSES}"
+                )
+            status = ",".join(parts)
 
         fmt = (format or "").strip().lower()
         if fmt == "csv" or status or columns:
             query_params: Dict[str, str] = {"id": job_id, "format": "csv"}
             if status:
-                query_params["status"] = status.strip()
+                query_params["status"] = status
             if columns:
                 query_params["columns"] = columns.strip().lower()
             download_url = f"{self.base_url}/v1/download-result/?{urlencode(query_params)}"
             desc = f"CSV ({query_params.get('status', 'VALID,ROLE_ACCOUNT')})"
             file_format = "csv"
+            statuses = query_params.get("status") or "VALID,ROLE_ACCOUNT"
         else:
             download_url = f"{self.base_url}/v1/download-zip/?{urlencode({'id': job_id})}"
             desc = "ZIP archive"
             file_format = "zip"
+            statuses = ALL_STATUSES
 
-        return {
+        result = {
             "id": job_id,
             "job_id": job_id,
             "format": file_format,
+            "statuses": statuses,
             "download_url": download_url,
-            "message": f"Download result {desc} at: {download_url} (requires API key header)",
         }
+        link_hint = f"Full {desc}: {download_url} (requires API key header) or sign in at {MAIL_LISTS_URL}"
+
+        # OAuth clients hold no API key, so the link alone would leave them without the results.
+        try:
+            text = await self._fetch_result_csv(
+                {"id": job_id, "format": "csv", "status": statuses, "columns": (columns or "compact").strip().lower()}
+            )
+        except RateLimitError as e:
+            raise RateLimitError(f"{e} {link_hint}. Do not re-verify the emails one by one.") from None
+        if text is None:
+            result["message"] = (
+                "These results are too large to read here. Ask for fewer statuses or columns='email', "
+                f"or download the file. {link_hint}"
+            )
+            return result
+
+        # The API ends every row with CRLF and keeps each original line intact
+        rows = [row for row in text.split("\r\n") if row]
+        has_header = bool(rows) and (rows[0] in ("Email", "Email,Status") or rows[0].endswith(",MailVeri Status"))
+        header = rows[:1] if has_header else []
+        rows = rows[len(header):]
+        page = rows[offset:offset + limit]
+        end = offset + len(page)
+        result.update({
+            "total_rows": len(rows),
+            "offset": offset,
+            "returned_rows": len(page),
+            "next_offset": end if page and end < len(rows) else None,
+            "csv": "\n".join(header + page),
+            "message": f"Returned {len(page)} of {len(rows)} rows with status {statuses}. {link_hint}",
+        })
+        return result

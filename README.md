@@ -29,7 +29,7 @@ This server enables AI assistants (**Claude Desktop**, **Claude Code**, **Cursor
 | `mailveri_get_balance` | `readOnly: true`, `idempotent: true` | Retrieves remaining verification credits (plus `daily_limit`, `daily_remaining`, `daily_used` on daily-quota plans). |
 | `mailveri_verify_batch` | `readOnly: false`, `destructive: false` | Queues a list of emails (minimum 2, up to 100,000) for background distributed verification. |
 | `mailveri_get_batch_status` | `readOnly: true`, `idempotent: true` | Checks progress percentage, status (`QUEUED`, `PROCESSING`, `CANCELING`, `CANCELED`, `DONE`, `MERGED`), and download links for a batch job. |
-| `mailveri_download_batch_result` | `readOnly: true`, `idempotent: true` | Gets the download link for completed batch results (full ZIP archive or filtered CSV; CSV `status` defaults to `VALID,ROLE_ACCOUNT` when omitted). |
+| `mailveri_download_batch_result` | `readOnly: true`, `idempotent: true` | Reads completed batch results as CSV rows (up to 1,000 per call, with `total_rows` and `next_offset`; about 30,000 rows per list per hour), filtered by `status` and `columns`. Also returns the full ZIP or CSV download link. |
 | `mailveri_delete_batch` | `destructive: true`, `idempotent: true` | Deletes a finished or canceled verification batch. |
 
 ---
@@ -71,7 +71,16 @@ Add this configuration to your Claude Desktop config file:
 
 ### 3. Configuration for Claude Code
 
-Run with Anthropic's Claude Code CLI:
+**Plugin (recommended)**: install the official MailVeri plugin, which bundles the hosted MCP server and the email verification skill:
+
+```bash
+claude plugin marketplace add mailveri/mailveri-mcp
+claude plugin install mailveri@mailveri --config api_key=YOUR_MAILVERI_API_KEY
+```
+
+Or, after adding the marketplace, run `/plugin` inside Claude Code, choose **mailveri**, and enter your **MailVeri API Key** in the setup dialog.
+
+**MCP server only**: run with Anthropic's Claude Code CLI:
 
 ```bash
 claude mcp add mailveri -e MAILVERI_API_KEY=YOUR_MAILVERI_API_KEY -- uvx mailveri-mcp

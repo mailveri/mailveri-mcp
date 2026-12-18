@@ -1,6 +1,6 @@
 {
   "name": "mailveri-mcp",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "description": "Verify email deliverability, scrub B2B prospect lists, and block disposable signups via MailVeri MCP.",
   "mcpServers": {
     "mailveri": {

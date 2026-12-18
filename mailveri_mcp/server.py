@@ -33,7 +33,7 @@ from starlette.routing import Mount, Route
 from starlette.types import Receive, Scope, Send
 
 from mailveri_mcp import __version__
-from mailveri_mcp.client import MailVeriClient, MailVeriError
+from mailveri_mcp.client import RESULT_ROWS_MAX, MailVeriClient, MailVeriError
 
 logger = logging.getLogger("mailveri_mcp.server")
 
@@ -715,7 +715,7 @@ def create_server(
 
     @app.tool(
         annotations=ToolAnnotations(
-            title="Get Batch Result Download URL",
+            title="Get Batch Results",
             readOnlyHint=True,
             destructiveHint=False,
             idempotentHint=True,
@@ -727,11 +727,20 @@ def create_server(
         format: Optional[str] = None,
         status: Optional[str] = None,
         columns: Optional[str] = None,
+        offset: int = 0,
+        limit: int = RESULT_ROWS_MAX,
         ctx: Context = None,
     ) -> Dict[str, Any]:
-        """Get download URL for completed batch verification results.
+        """Read the results of a completed batch: each email with its status, directly in 'csv'.
 
-        Supports downloading the full ZIP archive or custom filtered CSV files.
+        Returns up to 'limit' rows plus 'total_rows'; when 'next_offset' is not null, call again with
+        offset=next_offset for more. About 30,000 rows per list can be read per hour (30 calls); for longer
+        lists, filter by 'status' or give the user the file download instead.
+        With format, status and columns all omitted, rows of every status are returned.
+        Never re-verify the emails one by one to see batch results.
+
+        'download_url' is the full ZIP archive or filtered CSV file. It only opens with an API key header;
+        users who signed in with OAuth can download the file from https://app.mailveri.com/mail-lists/.
 
         Args:
             job_id: The completed batch ID (required).
@@ -744,6 +753,9 @@ def create_server(
                      - 'original': Original file with MailVeri status column (default)
                      - 'compact': Email and Status columns
                      - 'email': Email address only
+                     Rows in 'csv' use 'compact' when omitted.
+            offset: Number of result rows to skip. Default: 0.
+            limit: Result rows to return, 1 to 1000. Default: 1000.
         """
         c = _resolve_client(ctx)
         try:
@@ -752,6 +764,8 @@ def create_server(
                 format=format,
                 status=status,
                 columns=columns,
+                offset=offset,
+                limit=limit,
             )
         except ValueError as e:
             return {"error": 1, "message": str(e), "job_id": job_id}
@@ -798,7 +812,7 @@ def create_server(
         """Check progress and status of an ongoing bulk email verification job.
 
         Returns percent completion (0 - 100%), current status (QUEUED, PROCESSING, CANCELING, CANCELED, DONE, MERGED),
-        and a secure download link for results when complete.
+        and a download link when complete. Read the results with mailveri_download_batch_result.
         """
         c = _resolve_client(ctx)
         try:
