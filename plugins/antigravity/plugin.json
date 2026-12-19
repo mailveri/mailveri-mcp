@@ -1,0 +1,18 @@
+{
+  "name": "mailveri",
+  "displayName": "MailVeri",
+  "version": "2.2.0",
+  "description": "Verify email deliverability, scrub B2B prospect lists, and block disposable signups via MailVeri MCP.",
+  "author": {
+    "name": "MailVeri",
+    "url": "https://mailveri.com"
+  },
+  "homepage": "https://mailveri.com/docs/mcp",
+  "repository": "https://github.com/mailveri/mailveri-mcp",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Verify whether support@mailveri.com is deliverable before sending an email",
+    "Check my current MailVeri credit balance",
+    "Verify a list of prospect emails in bulk and export only VALID and ROLE_ACCOUNT addresses"
+  ]
+}

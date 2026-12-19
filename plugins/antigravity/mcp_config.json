@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "mailveri": {
+      "serverUrl": "https://mcp.mailveri.com/mcp",
+      "headers": {
+        "X-API-Key": "${MAILVERI_API_KEY}"
+      },
+      "variables": [
+        {
+          "name": "MAILVERI_API_KEY",
+          "title": "MailVeri API Key",
+          "description": "API key for authenticating requests to the MailVeri MCP server.",
+          "link": "https://app.mailveri.com/api-keys/"
+        }
+      ]
+    }
+  }
+}

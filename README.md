@@ -130,7 +130,11 @@ Add to your Codex config (`~/.codex/config.json`):
 
 ### 5. Configuration for Cursor
 
-In Cursor, open **Settings** > **Features** > **MCP Servers** > **Add New MCP Server**:
+**One click (recommended)**: [![Add MailVeri MCP to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=mailveri&config=eyJ1cmwiOiJodHRwczovL21jcC5tYWlsdmVyaS5jb20vbWNwIn0%3D)
+
+This adds the hosted server `https://mcp.mailveri.com/mcp`. Cursor then opens a browser window so you can sign in with your MailVeri account (OAuth), so no API key is needed.
+
+**Manual setup**: in Cursor, open **Settings** > **Features** > **MCP Servers** > **Add New MCP Server**:
 
 - **Name**: `mailveri`
 - **Type**: `command`
@@ -182,7 +186,15 @@ Add to your Windsurf configuration file (`~/.codeium/windsurf/mcp_config.json`):
 
 ### 7. Configuration for OpenCode, Pi, Oh My Pi, Antigravity
 
-Add to your tool's MCP configuration (`opencode.json`, `~/.pi/config.json`, `~/.omp/mcp.json`, or `.gemini/antigravity/mcp_config.json`):
+**Antigravity plugin (recommended)**: install the MailVeri plugin straight from this repository with the Antigravity CLI:
+
+```bash
+agy plugin install https://github.com/mailveri/mailveri-mcp/tree/main/plugins/antigravity
+```
+
+Then turn the plugin on under **Customizations** > **Installed**. Antigravity asks for your MailVeri API key once.
+
+**MCP server only**: add to your tool's MCP configuration (`opencode.json`, `~/.pi/config.json`, `~/.omp/mcp.json`, or `.gemini/antigravity/mcp_config.json`):
 
 ```json
 {
